@@ -80,7 +80,7 @@ wails build -s -o DiskMediaAnalyzer -tags webkit2_41
 
 ## Releases & Versioning
 
-Tagged releases (`v*.*.*`) automatically trigger [`.github/workflows/release.yml`](.github/workflows/release.yml) to test and publish Windows (`amd64`), Linux (`amd64`), and macOS (`universal`) binaries along with `SHA256SUMS.txt`:
+Tagged releases (`v*.*.*`) automatically trigger [`.github/workflows/release.yml`](.github/workflows/release.yml) to test and publish Windows (`amd64`) and Linux (`amd64`) binaries along with `SHA256SUMS.txt`:
 
 ```powershell
 git tag v1.0.0

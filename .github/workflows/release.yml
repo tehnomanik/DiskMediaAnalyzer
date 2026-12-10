@@ -130,40 +130,9 @@ jobs:
           name: dist-linux
           path: dist/*
 
-  build-macos:
-    name: Build macOS (universal)
-    needs: resolve-version
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
-
-      - name: Build macOS universal app
-        run: |
-          wails build -s -platform darwin/universal -ldflags "-X main.AppVersion=${{ needs.resolve-version.outputs.tag }}"
-
-      - name: Package macOS artifact
-        run: |
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent build/bin/DiskMediaAnalyzer.app dist/DiskMediaAnalyzer-macos-universal.zip
-
-      - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: dist-macos
-          path: dist/*
-
   publish:
     name: Publish GitHub Release
-    needs: [resolve-version, build-windows, build-linux, build-macos]
+    needs: [resolve-version, build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
