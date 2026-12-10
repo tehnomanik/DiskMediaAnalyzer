@@ -12,6 +12,14 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 
+## Screenshots
+
+### Disk Space Analyzer
+![Disk Space Analyzer](docs/screenshots/disk-analyzer.jpg)
+
+### Media Collection (x264 ➔ x265)
+![Media Collection Analyzer](docs/screenshots/media-analyzer.jpg)
+
 ## Features
 
 ### Disk Space Analyzer
