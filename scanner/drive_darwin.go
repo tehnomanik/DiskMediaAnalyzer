@@ -15,34 +15,34 @@ import (
 )
 
 var (
-	darwinDriveCache    sync.Map // map[string]driveClass
+	darwinDriveCache    sync.Map // map[string]DriveClass
 	diskutilUnavailable atomic.Bool
 )
 
-func classifyDrive(rootPath string) (driveClass, int) {
+func classifyDrive(rootPath string) (DriveClass, int) {
 	var stfs unix.Statfs_t
 	if err := unix.Statfs(rootPath, &stfs); err != nil {
-		return driveDefault, workersDefault
+		return DriveDefault, workersDefault
 	}
 
 	// On macOS, the kernel clears MNT_LOCAL for all remote mounts (SMB, NFS, AFP, WebDAV).
 	if (stfs.Flags & unix.MNT_LOCAL) == 0 {
-		return driveNetwork, workersNetwork
+		return DriveNetwork, workersNetwork
 	}
 
 	// unix.ByteSliceToString stops at the first NUL byte.
 	dev := unix.ByteSliceToString(stfs.Mntfromname[:])
 	if !strings.HasPrefix(dev, "/dev/disk") {
-		return driveDefault, workersDefault
+		return DriveDefault, workersDefault
 	}
 
 	if cached, ok := darwinDriveCache.Load(dev); ok {
-		cls := cached.(driveClass)
+		cls := cached.(DriveClass)
 		return cls, workersForClass(cls)
 	}
 
 	if diskutilUnavailable.Load() {
-		return driveDefault, workersDefault
+		return DriveDefault, workersDefault
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -53,13 +53,13 @@ func classifyDrive(rootPath string) (driveClass, int) {
 	return cls, workersForClass(cls)
 }
 
-func detectDarwinDeviceClass(ctx context.Context, dev string) driveClass {
+func detectDarwinDeviceClass(ctx context.Context, dev string) DriveClass {
 	out, err := runDiskutilPlist(ctx, dev)
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			diskutilUnavailable.Store(true)
 		}
-		return driveDefault
+		return DriveDefault
 	}
 
 	info := parseDiskutilPlist(out)
@@ -76,12 +76,12 @@ func detectDarwinDeviceClass(ctx context.Context, dev string) driveClass {
 	}
 
 	if !info.HasSolidState {
-		return driveDefault
+		return DriveDefault
 	}
 	if info.SolidState {
-		return driveSSD
+		return DriveSSD
 	}
-	return driveHDD
+	return DriveHDD
 }
 
 func runDiskutilPlist(ctx context.Context, target string) ([]byte, error) {
@@ -89,13 +89,13 @@ func runDiskutilPlist(ctx context.Context, target string) ([]byte, error) {
 	return cmd.Output()
 }
 
-func workersForClass(cls driveClass) int {
+func workersForClass(cls DriveClass) int {
 	switch cls {
-	case driveNetwork:
+	case DriveNetwork:
 		return workersNetwork
-	case driveHDD:
+	case DriveHDD:
 		return workersHDD
-	case driveSSD:
+	case DriveSSD:
 		return ssdWorkerCount()
 	default:
 		return workersDefault

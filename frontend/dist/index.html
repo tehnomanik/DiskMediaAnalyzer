@@ -101,7 +101,9 @@
                         <label class="control-label">Media Library:</label>
                         <input type="text" id="mediaPathInput" class="input-text" placeholder="Select your Movies or TV Shows directory...">
                         <button class="btn btn-secondary" onclick="browseMediaFolder()">📁 Browse</button>
-                        <button id="btnScanMedia" class="btn btn-primary" onclick="startMediaScan()">▶ Analyze Collection</button>
+                        <button id="btnScanMedia" class="btn btn-primary" onclick="startMediaScan(false)">▶ Analyze Collection</button>
+                        <button id="btnRescanMedia" class="btn btn-secondary" title="Bypass cache and re-probe all files" onclick="startMediaScan(true)">↻ Rescan</button>
+                        <button id="btnCancelMedia" class="btn btn-danger" onclick="cancelMediaScan()" style="display: none;">✕ Cancel</button>
                         <button class="btn btn-export" onclick="exportX264Csv()">📋 Export x264 List (.csv)</button>
                     </div>
                 </div>

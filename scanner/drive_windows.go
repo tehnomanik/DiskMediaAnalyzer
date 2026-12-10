@@ -28,38 +28,38 @@ type storageDeviceSeekPenaltyDescriptor struct {
 	IncursSeekPenalty bool
 }
 
-func classifyDrive(rootPath string) (driveClass, int) {
+func classifyDrive(rootPath string) (DriveClass, int) {
 	p := strings.TrimSpace(rootPath)
 	if strings.HasPrefix(p, `\\?\UNC\`) ||
 		(strings.HasPrefix(p, `\\`) && !strings.HasPrefix(p, `\\?\`) && !strings.HasPrefix(p, `\\.\`)) {
-		return driveNetwork, workersNetwork
+		return DriveNetwork, workersNetwork
 	}
 
 	cleaned := strings.TrimPrefix(p, `\\?\`)
 	vol := filepath.VolumeName(cleaned)
 	if len(vol) != 2 || vol[1] != ':' {
-		return driveDefault, workersDefault
+		return DriveDefault, workersDefault
 	}
 
 	rootPtr, err := windows.UTF16PtrFromString(vol + `\`)
 	if err != nil {
-		return driveDefault, workersDefault
+		return DriveDefault, workersDefault
 	}
 
 	switch windows.GetDriveType(rootPtr) {
 	case windows.DRIVE_REMOTE:
-		return driveNetwork, workersNetwork
+		return DriveNetwork, workersNetwork
 	case windows.DRIVE_FIXED:
 		if hasSeekPenalty, ok := querySeekPenalty(vol); ok {
 			if hasSeekPenalty {
-				return driveHDD, workersHDD
+				return DriveHDD, workersHDD
 			}
-			return driveSSD, ssdWorkerCount()
+			return DriveSSD, ssdWorkerCount()
 		}
-		return driveDefault, workersDefault
+		return DriveDefault, workersDefault
 	default:
 		// DRIVE_REMOVABLE, DRIVE_CDROM, DRIVE_UNKNOWN, etc.
-		return driveDefault, workersDefault
+		return DriveDefault, workersDefault
 	}
 }
 

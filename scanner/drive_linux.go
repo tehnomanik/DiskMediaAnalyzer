@@ -23,7 +23,7 @@ const (
 	fsMagicFUSE   uint32 = 0x65735546 // FUSE_SUPER_MAGIC
 )
 
-func classifyDrive(rootPath string) (driveClass, int) {
+func classifyDrive(rootPath string) (DriveClass, int) {
 	resolved := rootPath
 	if eval, err := filepath.EvalSymlinks(rootPath); err == nil {
 		resolved = eval
@@ -33,13 +33,13 @@ func classifyDrive(rootPath string) (driveClass, int) {
 
 	var stfs unix.Statfs_t
 	if err := unix.Statfs(resolved, &stfs); err != nil {
-		return driveDefault, workersDefault
+		return DriveDefault, workersDefault
 	}
 
 	fsType := uint32(stfs.Type)
 	switch fsType {
 	case fsMagicCIFS, fsMagicSMB2, fsMagicNFS, fsMagic9P, fsMagicCeph, fsMagicAFS, fsMagicLustre:
-		return driveNetwork, workersNetwork
+		return DriveNetwork, workersNetwork
 	}
 
 	var mountEntries []mountInfoEntry
@@ -57,20 +57,20 @@ func classifyDrive(rootPath string) (driveClass, int) {
 	if fsType == fsMagicFUSE {
 		entry, ok := matchMountInfo(resolved, loadMounts())
 		if !ok {
-			return driveDefault, workersDefault
+			return DriveDefault, workersDefault
 		}
 		if isRemoteFUSE(entry.FSType) {
-			return driveNetwork, workersNetwork
+			return DriveNetwork, workersNetwork
 		}
 		if !isLocalBlockFUSE(entry.FSType) {
 			// Bare "fuse" or unknown "fuse.*" falls back safely to default.
-			return driveDefault, workersDefault
+			return DriveDefault, workersDefault
 		}
 	}
 
 	var st unix.Stat_t
 	if err := unix.Stat(resolved, &st); err != nil {
-		return driveDefault, workersDefault
+		return DriveDefault, workersDefault
 	}
 
 	major := unix.Major(uint64(st.Dev))
@@ -80,7 +80,7 @@ func classifyDrive(rootPath string) (driveClass, int) {
 	if major == 0 {
 		entry, ok := matchMountInfo(resolved, loadMounts())
 		if !ok {
-			return driveDefault, workersDefault
+			return DriveDefault, workersDefault
 		}
 		src := entry.Source
 		if strings.HasPrefix(src, "UUID=") {
@@ -90,25 +90,25 @@ func classifyDrive(rootPath string) (driveClass, int) {
 		}
 		if !strings.HasPrefix(src, "/") {
 			// Non-device source (overlay, rootfs, none, etc.)
-			return driveDefault, workersDefault
+			return DriveDefault, workersDefault
 		}
 		var devSt unix.Stat_t
 		if err := unix.Stat(src, &devSt); err != nil {
-			return driveDefault, workersDefault
+			return DriveDefault, workersDefault
 		}
 		major = unix.Major(uint64(devSt.Rdev))
 		minor = unix.Minor(uint64(devSt.Rdev))
 		if major == 0 {
-			return driveDefault, workersDefault
+			return DriveDefault, workersDefault
 		}
 	}
 
 	rotational, ok := resolveSysfsRotational("/sys", major, minor)
 	if !ok {
-		return driveDefault, workersDefault
+		return DriveDefault, workersDefault
 	}
 	if rotational {
-		return driveHDD, workersHDD
+		return DriveHDD, workersHDD
 	}
-	return driveSSD, ssdWorkerCount()
+	return DriveSSD, ssdWorkerCount()
 }

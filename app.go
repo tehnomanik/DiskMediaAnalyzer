@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -106,23 +105,41 @@ type MediaScanResult struct {
 	EstSavingsDisplay   string         `json:"estSavingsDisplay"`
 	ScanDurationMs      int64          `json:"scanDurationMs"`
 	ScanDurationDisplay string         `json:"scanDurationDisplay"`
+	CacheHits           int64          `json:"cacheHits"`
+	Cancelled           bool           `json:"cancelled"`
+	Error               string         `json:"error,omitempty"`
 	Items               []MediaItemDto `json:"items"`
+}
+
+// MediaProgressEvent is emitted over Wails events during an active media scan.
+type MediaProgressEvent struct {
+	Gen           uint64 `json:"gen"`
+	Discovered    int64  `json:"discovered"`
+	Analyzed      int64  `json:"analyzed"`
+	CacheHits     int64  `json:"cacheHits"`
+	DiscoveryDone bool   `json:"discoveryDone"`
 }
 
 // App struct
 type App struct {
-	ctx            context.Context
-	mu             sync.Mutex
-	cachedMedia    []media.MediaFileInfo
-	tree           *scanner.ScanTree
-	scanCancel     context.CancelFunc
-	scanGen        uint64
-	onScanProgress scanner.ProgressFunc // optional test hook
+	ctx             context.Context
+	mu              sync.Mutex
+	cachedMedia     []media.MediaFileInfo
+	mediaCache      *media.Cache
+	mediaCancel     context.CancelFunc
+	mediaGen        uint64
+	onMediaProgress media.ProgressFunc // optional test hook
+	tree            *scanner.ScanTree
+	scanCancel      context.CancelFunc
+	scanGen         uint64
+	onScanProgress  scanner.ProgressFunc // optional test hook
 }
 
 // NewApp creates a new App application struct
 func NewApp() *App {
-	return &App{}
+	return &App{
+		mediaCache: media.NewCache(media.DefaultMaxCacheEntries),
+	}
 }
 
 // startup is called when the app starts.
@@ -372,96 +389,97 @@ func toTopFileDtos(topFiles []scanner.TopFile) []TopFileDto {
 	return out
 }
 
-// ScanMedia scans a directory recursively for video files and analyzes x264 vs x265
+// ScanMedia scans a directory recursively for video files using incremental ProbeResult caching.
 func (a *App) ScanMedia(folder string) MediaScanResult {
+	return a.runMediaScan(folder, false)
+}
+
+// RescanMedia bypasses cache reads and re-probes every video file under folder, repopulating the cache.
+func (a *App) RescanMedia(folder string) MediaScanResult {
+	return a.runMediaScan(folder, true)
+}
+
+// CancelMediaScan cancels any in-flight media scan, preserving the previously cached media list.
+func (a *App) CancelMediaScan() {
+	a.mu.Lock()
+	cancel := a.mediaCancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *App) runMediaScan(folder string, bypassCache bool) MediaScanResult {
 	start := time.Now()
 	folder = strings.TrimSpace(folder)
 	if folder == "" {
-		return MediaScanResult{}
+		return MediaScanResult{Error: "please select or enter a media directory"}
 	}
 
-	// Phase 1: Fast directory traversal to collect video paths using WalkDir (zero Lstat overhead)
-	type candidateFile struct {
-		path string
-		size int64
+	a.mu.Lock()
+	if a.mediaCache == nil {
+		a.mediaCache = media.NewCache(media.DefaultMaxCacheEntries)
 	}
-	var candidateFiles []candidateFile
-	_ = filepath.WalkDir(folder, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	cache := a.mediaCache
+	if a.mediaCancel != nil {
+		a.mediaCancel()
+	}
+	a.mediaGen++
+	gen := a.mediaGen
+	ctx, cancel := context.WithCancel(context.Background())
+	a.mediaCancel = cancel
+	hook := a.onMediaProgress
+	a.mu.Unlock()
+
+	defer func() {
+		cancel()
+		a.mu.Lock()
+		if a.mediaGen == gen {
+			a.mediaCancel = nil
 		}
-		if !d.IsDir() && media.IsVideoFile(path) {
-			var sz int64
-			if info, err := d.Info(); err == nil {
-				sz = info.Size()
+		a.mu.Unlock()
+	}()
+
+	var onProgress media.ProgressFunc
+	if a.ctx != nil || hook != nil {
+		onProgress = func(p media.ScanProgress) {
+			a.mu.Lock()
+			isCurrent := a.mediaGen == gen
+			a.mu.Unlock()
+			if !isCurrent {
+				return
 			}
-			candidateFiles = append(candidateFiles, candidateFile{path: path, size: sz})
-		}
-		return nil
-	})
-
-	if len(candidateFiles) == 0 {
-		elapsed := time.Since(start)
-		return MediaScanResult{
-			ScanDurationMs:      elapsed.Milliseconds(),
-			ScanDurationDisplay: formatDuration(elapsed),
-		}
-	}
-
-	// Phase 2: High-speed single-pass header streaming with bounded I/O concurrency (8 workers).
-	// Pipelines OS/network latency smoothly while preventing disk queue head thrashing on HDDs and SMB shares.
-	numWorkers := 8
-	if len(candidateFiles) < numWorkers {
-		numWorkers = len(candidateFiles)
-	}
-
-	type task struct {
-		index int
-		path  string
-		size  int64
-	}
-	type result struct {
-		index int
-		item  media.MediaFileInfo
-	}
-
-	tasks := make(chan task, len(candidateFiles))
-	results := make(chan result, len(candidateFiles))
-
-	var wg sync.WaitGroup
-	for w := 0; w < numWorkers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for t := range tasks {
-				m := media.ReadMediaInfo(t.path, folder, t.size)
-				results <- result{index: t.index, item: m}
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "media:progress", MediaProgressEvent{
+					Gen:           gen,
+					Discovered:    p.Discovered,
+					Analyzed:      p.Analyzed,
+					CacheHits:     p.CacheHits,
+					DiscoveryDone: p.DiscoveryDone,
+				})
 			}
-		}()
+			if hook != nil {
+				hook(p)
+			}
+		}
 	}
 
-	for i, c := range candidateFiles {
-		tasks <- task{index: i, path: c.path, size: c.size}
-	}
-	close(tasks)
-
-	wg.Wait()
-	close(results)
-
-	items := make([]media.MediaFileInfo, len(candidateFiles))
-	for r := range results {
-		items[r.index] = r.item
-	}
-
-	// Sort largest files first
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].FileSize > items[j].FileSize
+	items, cacheHits, err := media.ScanCollection(ctx, folder, media.ScanOptions{
+		BypassCache: bypassCache,
+		Cache:       cache,
+		OnProgress:  onProgress,
 	})
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return MediaScanResult{Cancelled: true}
+		}
+		return MediaScanResult{Error: err.Error()}
+	}
 
 	var totalBytes, x264Bytes, x265Bytes int64
 	var x264Count, x265Count int
 
-	var dtos []MediaItemDto
+	dtos := make([]MediaItemDto, 0, len(items))
 	for _, m := range items {
 		totalBytes += m.FileSize
 		isX264 := m.IsX264()
@@ -505,7 +523,9 @@ func (a *App) ScanMedia(folder string) MediaScanResult {
 	elapsed := time.Since(start)
 
 	a.mu.Lock()
-	a.cachedMedia = items
+	if a.mediaGen == gen {
+		a.cachedMedia = items
+	}
 	a.mu.Unlock()
 
 	return MediaScanResult{
@@ -522,6 +542,7 @@ func (a *App) ScanMedia(folder string) MediaScanResult {
 		EstSavingsDisplay:   media.FormatBytes(estSavings),
 		ScanDurationMs:      elapsed.Milliseconds(),
 		ScanDurationDisplay: formatDuration(elapsed),
+		CacheHits:           cacheHits,
 		Items:               dtos,
 	}
 }

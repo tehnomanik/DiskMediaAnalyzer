@@ -2,13 +2,14 @@ package scanner
 
 import "runtime"
 
-type driveClass uint8
+// DriveClass classifies the underlying storage medium for concurrency tuning.
+type DriveClass uint8
 
 const (
-	driveDefault driveClass = iota
-	driveNetwork
-	driveHDD
-	driveSSD
+	DriveDefault DriveClass = iota
+	DriveNetwork
+	DriveHDD
+	DriveSSD
 )
 
 const (
@@ -28,7 +29,13 @@ func ssdWorkerCount() int {
 	return w
 }
 
-// RecommendedWorkers returns an appropriate worker count based on the underlying storage type:
+// ClassifyDrive returns the detected DriveClass for rootPath across Windows, Linux, and macOS.
+func ClassifyDrive(rootPath string) DriveClass {
+	cls, _ := classifyDrive(rootPath)
+	return cls
+}
+
+// RecommendedWorkers returns an appropriate disk-scan worker count based on the underlying storage type:
 // network shares -> 4, rotational HDD -> 6, SSD/NVMe -> clamp(2*GOMAXPROCS, 8, 32), fallback -> 8.
 func RecommendedWorkers(rootPath string) int {
 	_, workers := classifyDrive(rootPath)

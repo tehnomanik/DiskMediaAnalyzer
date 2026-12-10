@@ -156,3 +156,68 @@ func TestAppMidScanCancelPreservesTree(t *testing.T) {
 		t.Fatalf("expected rootA tree preserved (FromTree=true, TotalBytes=8192), got %+v", preserved)
 	}
 }
+
+func TestAppMediaScanCacheCancelAndBadPath(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "Matrix")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for i := 0; i < 15; i++ {
+		p := filepath.Join(sub, fmt.Sprintf("clip_%02d.x264.1080p.mkv", i))
+		if err := os.WriteFile(p, make([]byte, 4096*(i+1)), 0644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	app := NewApp()
+	first := app.ScanMedia(root)
+	if first.Error != "" || first.Cancelled || first.TotalCount != 15 || first.CacheHits != 0 {
+		t.Fatalf("first ScanMedia unexpected: %+v", first)
+	}
+
+	// Second ScanMedia must hit the ProbeResult cache for all 15 files.
+	second := app.ScanMedia(root)
+	if second.TotalCount != 15 || second.CacheHits != 15 {
+		t.Fatalf("expected 15 cache hits on second ScanMedia, got count=%d hits=%d", second.TotalCount, second.CacheHits)
+	}
+
+	// RescanMedia bypasses cache reads.
+	rescan := app.RescanMedia(root)
+	if rescan.TotalCount != 15 || rescan.CacheHits != 0 {
+		t.Fatalf("expected 0 cache hits on RescanMedia, got count=%d hits=%d", rescan.TotalCount, rescan.CacheHits)
+	}
+
+	// Bad root path returns Error and preserves app.cachedMedia.
+	bad := app.ScanMedia(filepath.Join(root, "nonexistent_dir_999"))
+	if bad.Error == "" {
+		t.Fatalf("expected Error for bad media root, got %+v", bad)
+	}
+	app.mu.Lock()
+	preservedCount := len(app.cachedMedia)
+	app.mu.Unlock()
+	if preservedCount != 15 {
+		t.Fatalf("expected cachedMedia preserved (15), got %d", preservedCount)
+	}
+
+	// Concurrent ScanMedia, RescanMedia, and CancelMediaScan under -race.
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		id := g
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 4; i++ {
+				switch id % 3 {
+				case 0:
+					app.ScanMedia(root)
+				case 1:
+					app.RescanMedia(root)
+				case 2:
+					app.CancelMediaScan()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}

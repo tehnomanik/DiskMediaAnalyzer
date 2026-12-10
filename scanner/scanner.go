@@ -13,6 +13,9 @@ import (
 // DirEntryCallback is invoked for each entry returned by readDirUnsorted.
 type DirEntryCallback func(name string, size int64, isDir bool, skip bool)
 
+// DirEntryModTimeCallback is invoked for each entry returned by ReadDirUnsortedWithModTime.
+type DirEntryModTimeCallback func(name string, size int64, modTimeNano int64, isDir bool, isSymlink bool)
+
 // DiskEntry represents an immediate folder or file row in the Disk Space Analyzer.
 type DiskEntry struct {
 	Name      string

@@ -2,6 +2,6 @@
 
 package scanner
 
-func classifyDrive(rootPath string) (driveClass, int) {
-	return driveDefault, workersDefault
+func classifyDrive(rootPath string) (DriveClass, int) {
+	return DriveDefault, workersDefault
 }

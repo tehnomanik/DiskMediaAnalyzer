@@ -132,3 +132,63 @@ func readDirUnsorted(dir string, cb DirEntryCallback) error {
 		}
 	}
 }
+
+// ReadDirUnsortedWithModTime enumerates immediate entries of dir without sorting,
+// passing LastWriteTime (zero extra syscalls on Windows) and reparse/symlink flags.
+func ReadDirUnsortedWithModTime(dir string, cb DirEntryModTimeCallback) error {
+	pattern := buildWin32SearchPattern(dir)
+	patternPtr, err := windows.UTF16PtrFromString(pattern)
+	if err != nil {
+		return err
+	}
+
+	var data win32FindDataW
+	r1, _, callErr := procFindFirstFileExW.Call(
+		uintptr(unsafe.Pointer(patternPtr)),
+		uintptr(findExInfoBasic),
+		uintptr(unsafe.Pointer(&data)),
+		uintptr(findExSearchNameMatch),
+		0,
+		uintptr(findFirstExLargeFetch),
+	)
+	handle := windows.Handle(r1)
+	if handle == windows.InvalidHandle {
+		if callErr == windows.ERROR_FILE_NOT_FOUND || callErr == windows.ERROR_NO_MORE_FILES {
+			return nil
+		}
+		return callErr
+	}
+	defer windows.FindClose(handle)
+
+	for {
+		c0 := data.FileName[0]
+		isDot := c0 == '.' && (data.FileName[1] == 0 || (data.FileName[1] == '.' && data.FileName[2] == 0))
+		if !isDot {
+			isDir := (data.FileAttributes & windows.FILE_ATTRIBUTE_DIRECTORY) != 0
+			isReparse := (data.FileAttributes & windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0
+
+			isSymlink := false
+			if isReparse {
+				if isDir || data.Reserved0 == ioReparseTagSymlink || data.Reserved0 == ioReparseTagMountPoint {
+					isSymlink = true
+				}
+			}
+
+			size := int64(data.FileSizeHigh)<<32 | int64(data.FileSizeLow)
+			modTimeNano := data.LastWriteTime.Nanoseconds()
+			name := windows.UTF16ToString(data.FileName[:])
+			cb(name, size, modTimeNano, isDir, isSymlink)
+		}
+
+		r1, _, nextErr := procFindNextFileW.Call(
+			uintptr(handle),
+			uintptr(unsafe.Pointer(&data)),
+		)
+		if r1 == 0 {
+			if nextErr == windows.ERROR_NO_MORE_FILES {
+				return nil
+			}
+			return nextErr
+		}
+	}
+}

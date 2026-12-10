@@ -10,6 +10,9 @@ let currentMediaData = null;
 let currentMediaFiltered = [];
 let mediaSortCol = "fileSize";
 let mediaSortAsc = false;
+let mediaScanToken = 0;
+let mediaScanActive = false;
+let lastMediaProgressGen = 0;
 
 // Initialize on page load
 window.addEventListener("DOMContentLoaded", () => {
@@ -26,6 +29,19 @@ function initProgressEvents() {
             const bytes = formatBytes(p.bytesScanned || 0);
             const skipped = p.skippedDirs > 0 ? ` | ${p.skippedDirs} protected skipped` : "";
             setStatus(true, `Scanning ${currentScanTarget}... ${files} files (${bytes})${skipped}`);
+        });
+        window.runtime.EventsOn("media:progress", (p) => {
+            if (!p || !mediaScanActive) return;
+            if (p.gen && p.gen < lastMediaProgressGen) return;
+            if (p.gen) lastMediaProgressGen = p.gen;
+            const analyzed = (p.analyzed || 0).toLocaleString();
+            const discovered = (p.discovered || 0).toLocaleString();
+            const cached = p.cacheHits > 0 ? ` (${p.cacheHits.toLocaleString()} cached)` : "";
+            if (p.discoveryDone) {
+                setStatus(true, `Analyzing media... ${analyzed} / ${discovered} files${cached}`);
+            } else {
+                setStatus(true, `Analyzing media... ${analyzed} analyzed (${discovered} found so far)${cached}`);
+            }
         });
     }
 }
@@ -289,7 +305,15 @@ async function browseMediaFolder() {
     }
 }
 
-async function startMediaScan() {
+function cancelMediaScan() {
+    const backend = getBackend();
+    if (backend && backend.CancelMediaScan) {
+        backend.CancelMediaScan();
+        setStatus(true, "Cancelling media scan...");
+    }
+}
+
+async function startMediaScan(forceRescan = false) {
     const folder = document.getElementById("mediaPathInput").value.trim();
     if (!folder) {
         setStatus(false, "Please select or enter a Movie/TV collection directory first.");
@@ -299,11 +323,37 @@ async function startMediaScan() {
     const backend = getBackend();
     if (!backend) return;
 
+    const myToken = ++mediaScanToken;
+    mediaScanActive = true;
+
+    const btnScan = document.getElementById("btnScanMedia");
+    const btnRescan = document.getElementById("btnRescanMedia");
+    const btnCancel = document.getElementById("btnCancelMedia");
+
     setStatus(true, `Analyzing video collection in: ${folder}...`);
-    document.getElementById("btnScanMedia").disabled = true;
+    if (btnScan) btnScan.disabled = true;
+    if (btnRescan) btnRescan.disabled = true;
+    if (btnCancel) btnCancel.style.display = "inline-flex";
 
     try {
-        const result = await backend.ScanMedia(folder);
+        const result = (forceRescan && backend.RescanMedia)
+            ? await backend.RescanMedia(folder)
+            : await backend.ScanMedia(folder);
+
+        if (myToken !== mediaScanToken) {
+            return;
+        }
+
+        if (result.cancelled) {
+            setStatus(false, "Media scan cancelled.");
+            return;
+        }
+
+        if (result.error) {
+            setStatus(false, `Media scan error: ${result.error}`);
+            return;
+        }
+
         currentMediaData = result;
 
         // Update KPIs
@@ -320,15 +370,23 @@ async function startMediaScan() {
 
         filterMediaTable();
         const durationText = result.scanDurationDisplay || "00:00";
-        setStatus(false, `Media scan complete: ${result.totalCount} video files analyzed in ${folder} | Time: ${durationText}`);
+        const cacheText = result.cacheHits > 0 ? ` | ${result.cacheHits.toLocaleString()} cached` : "";
+        setStatus(false, `Media scan complete: ${result.totalCount} video files analyzed in ${folder} | Time: ${durationText}${cacheText}`);
         const extra = document.getElementById("statusExtra");
         if (extra) {
             extra.textContent = `Files: ${result.totalCount}  |  Total: ${result.totalDisplay}  |  Time: ${durationText}`;
         }
     } catch (e) {
-        setStatus(false, `Media scan error: ${e}`);
+        if (myToken === mediaScanToken) {
+            setStatus(false, `Media scan error: ${e}`);
+        }
     } finally {
-        document.getElementById("btnScanMedia").disabled = false;
+        if (myToken === mediaScanToken) {
+            mediaScanActive = false;
+            if (btnScan) btnScan.disabled = false;
+            if (btnRescan) btnRescan.disabled = false;
+            if (btnCancel) btnCancel.style.display = "none";
+        }
     }
 }
 
