@@ -17,8 +17,9 @@ const (
 )
 
 var (
-	seasonRe = regexp.MustCompile(`(?i)^(?:Season\s*|S)(\d{1,2})$`)
-	fileRe   = regexp.MustCompile(`(?i)[sS](\d{1,2})[eE]\d{1,2}`)
+	seasonRe   = regexp.MustCompile(`(?i)^(?:Season|S)[\s._-]*(\d{1,2})$`)
+	specialsRe = regexp.MustCompile(`(?i)^specials$`)
+	fileRe     = regexp.MustCompile(`(?i)[sS](\d{1,2})[eE]\d{1,3}`)
 
 	reX265 = regexp.MustCompile(`(?i)\b(?:x265|h\.?265|hevc)\b`)
 	reX264 = regexp.MustCompile(`(?i)\b(?:x264|h\.?264|avc1?|avc)\b`)
@@ -75,6 +76,7 @@ type MediaFileInfo struct {
 	FileName            string
 	FullPath            string
 	DirectoryPath       string
+	ShowDir             string
 	FileSize            int64
 	VideoCodec          string
 	Width               int
@@ -280,6 +282,17 @@ func probeReader(r io.ReadSeeker, ext string, fileSize int64) ProbeResult {
 	return res
 }
 
+func matchSeasonFolder(name string) (string, bool) {
+	trimmed := strings.TrimSpace(name)
+	if specialsRe.MatchString(trimmed) {
+		return "S00", true
+	}
+	if m := seasonRe.FindStringSubmatch(trimmed); len(m) > 1 {
+		return fmt.Sprintf("S%02s", m[1]), true
+	}
+	return "", false
+}
+
 func extractTitlesAndSeason(media *MediaFileInfo, path, rootFolder string) {
 	rel, err := filepath.Rel(rootFolder, path)
 	if err != nil {
@@ -287,18 +300,30 @@ func extractTitlesAndSeason(media *MediaFileInfo, path, rootFolder string) {
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
 
-	if len(parts) == 1 {
-		media.Title = strings.TrimSuffix(media.FileName, filepath.Ext(media.FileName))
-	} else if len(parts) == 2 {
-		media.Title = parts[0]
-	} else if len(parts) >= 3 {
-		if m := seasonRe.FindStringSubmatch(parts[1]); len(m) > 1 {
-			media.Title = parts[0]
-			media.Season = fmt.Sprintf("S%02s", m[1])
-		} else if m := seasonRe.FindStringSubmatch(parts[2]); len(m) > 1 {
-			media.Title = parts[1]
-			media.Season = fmt.Sprintf("S%02s", m[1])
+	seasonIdx := -1
+	for i := len(parts) - 2; i >= 0; i-- {
+		if season, ok := matchSeasonFolder(parts[i]); ok {
+			media.Season = season
+			if i > 0 {
+				media.Title = parts[i-1]
+			} else {
+				media.Title = filepath.Base(rootFolder)
+			}
+			seasonIdx = i
+			break
+		}
+	}
+
+	if seasonIdx < 0 {
+		if len(parts) == 1 {
+			if season, ok := matchSeasonFolder(filepath.Base(rootFolder)); ok {
+				media.Season = season
+				media.Title = filepath.Base(filepath.Dir(rootFolder))
+			} else {
+				media.Title = strings.TrimSuffix(media.FileName, filepath.Ext(media.FileName))
+			}
 		} else {
+			// Preserve existing parts[0] fallback when no season folder exists.
 			media.Title = parts[0]
 		}
 	}
@@ -306,6 +331,26 @@ func extractTitlesAndSeason(media *MediaFileInfo, path, rootFolder string) {
 	if media.Season == "" {
 		if m := fileRe.FindStringSubmatch(media.FileName); len(m) > 1 {
 			media.Season = fmt.Sprintf("S%02s", m[1])
+		}
+	}
+
+	media.Title = strings.TrimSpace(media.Title)
+
+	// Derive ShowDir (DirectoryPath serves as SeasonDir for TV episodes).
+	if seasonIdx >= 0 {
+		elems := make([]string, 0, 1+seasonIdx)
+		elems = append(elems, rootFolder)
+		elems = append(elems, parts[:seasonIdx]...)
+		media.ShowDir = filepath.Join(elems...)
+	} else {
+		media.ShowDir = media.DirectoryPath
+		if media.Season != "" {
+			if _, isSeasonDir := matchSeasonFolder(filepath.Base(media.DirectoryPath)); isSeasonDir {
+				parent := filepath.Dir(media.DirectoryPath)
+				if parent != "" && parent != media.DirectoryPath {
+					media.ShowDir = parent
+				}
+			}
 		}
 	}
 }

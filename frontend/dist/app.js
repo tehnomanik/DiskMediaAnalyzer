@@ -13,6 +13,9 @@ let mediaSortAsc = false;
 let mediaScanToken = 0;
 let mediaScanActive = false;
 let lastMediaProgressGen = 0;
+let mediaViewMode = "flat";
+const expandedShows = new Set();
+const expandedSeasons = new Set();
 
 // Initialize on page load
 window.addEventListener("DOMContentLoaded", () => {
@@ -270,7 +273,7 @@ function sortAndRenderDiskTable() {
             <tr ${clickHandler} class="${e.isDir ? "row-folder" : ""}">
                 <td>
                     <span style="margin-right:6px;">${icon}</span>
-                    <strong style="color: ${e.isDir ? '#38bdf8' : '#f8fafc'}">${escapeHtml(e.name)}</strong>
+                    <strong style="color: ${e.isDir ? 'var(--text-primary)' : 'var(--text-size)'}">${escapeHtml(e.name)}</strong>
                 </td>
                 <td><span class="size-val">${e.sizeDisplay}</span></td>
                 <td>
@@ -281,7 +284,7 @@ function sortAndRenderDiskTable() {
                         <span class="pct-val">${e.percent.toFixed(1)}%</span>
                     </div>
                 </td>
-                <td style="color: #94a3b8">${e.itemsDisplay}</td>
+                <td style="color: var(--text-secondary)">${e.itemsDisplay}</td>
                 <td>
                     <button class="btn-icon" title="Reveal in File Explorer" onclick="openExplorer('${safePath}')">📂 Reveal</button>
                     ${e.isDir ? `<button class="btn-icon" title="Open Folder" onclick="startDiskScan('${safePath}', false)">➡️ Open</button>` : `<button class="btn-icon" title="Launch File" onclick="openFile('${safePath}')">▶ Run</button>`}
@@ -355,6 +358,8 @@ async function startMediaScan(forceRescan = false) {
         }
 
         currentMediaData = result;
+        expandedShows.clear();
+        expandedSeasons.clear();
 
         // Update KPIs
         document.getElementById("kpiTotal").textContent = `${result.totalCount} files`;
@@ -411,8 +416,11 @@ function filterMediaTable() {
             if (resFilter === "SD" && !m.resolution.includes("480") && !m.resolution.includes("SD")) return false;
         }
 
-        // Search text
-        if (query && !m.title.toLowerCase().includes(query) && !m.fileName.toLowerCase().includes(query)) {
+        // Search text (matches title, season, or fileName)
+        if (query &&
+            !m.title.toLowerCase().includes(query) &&
+            !(m.season || "").toLowerCase().includes(query) &&
+            !m.fileName.toLowerCase().includes(query)) {
             return false;
         }
 
@@ -420,6 +428,245 @@ function filterMediaTable() {
     });
 
     sortAndRenderMediaTable();
+}
+
+function onMediaViewModeChange() {
+    const sel = document.getElementById("mediaViewMode");
+    mediaViewMode = sel ? sel.value : "flat";
+    updateExpandAllButton();
+    sortAndRenderMediaTable();
+}
+
+function updateExpandAllButton() {
+    const btn = document.getElementById("btnToggleExpandAll");
+    if (!btn) return;
+    if (mediaViewMode !== "grouped") {
+        btn.style.display = "none";
+        return;
+    }
+    btn.style.display = "inline-flex";
+    const anyExpanded = expandedShows.size > 0 || expandedSeasons.size > 0;
+    btn.textContent = anyExpanded ? "⊟ Collapse All" : "⊞ Expand All";
+}
+
+function toggleExpandAllShows() {
+    if (expandedShows.size > 0 || expandedSeasons.size > 0) {
+        expandedShows.clear();
+        expandedSeasons.clear();
+    } else {
+        const { shows } = buildMediaGroups(currentMediaFiltered);
+        shows.forEach(show => {
+            expandedShows.add(show.showKey);
+            show.seasons.forEach(season => {
+                expandedSeasons.add(`${show.showKey}\x00${season.seasonKey}`);
+            });
+        });
+    }
+    updateExpandAllButton();
+    sortAndRenderMediaTable();
+}
+
+function toggleShowGroup(showKey) {
+    if (expandedShows.has(showKey)) {
+        expandedShows.delete(showKey);
+    } else {
+        expandedShows.add(showKey);
+    }
+    updateExpandAllButton();
+    sortAndRenderMediaTable();
+}
+
+function toggleSeasonGroup(showKey, seasonKey) {
+    const seasonCompositeKey = `${showKey}\x00${seasonKey}`;
+    if (expandedSeasons.has(seasonCompositeKey)) {
+        expandedSeasons.delete(seasonCompositeKey);
+    } else {
+        expandedSeasons.add(seasonCompositeKey);
+    }
+    updateExpandAllButton();
+    sortAndRenderMediaTable();
+}
+
+function extractEpisodeNumber(fileName) {
+    if (!fileName) return Infinity;
+    let m = fileName.match(/[sS]\d{1,2}[eE](\d{1,3})/);
+    if (m) return parseInt(m[1], 10);
+    m = fileName.match(/\b\d{1,2}x(\d{1,3})\b/i);
+    if (m) return parseInt(m[1], 10);
+    return Infinity;
+}
+
+function summarizeDistribution(countsMap) {
+    const entries = Array.from(countsMap.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    if (entries.length === 0) return { label: "-", tooltip: "" };
+    const top = entries[0][0];
+    if (entries.length === 1) return { label: top, tooltip: top };
+    const tooltip = entries.map(([k, v]) => `${k}: ${v}`).join(", ");
+    return { label: `${top} (+${entries.length - 1})`, tooltip };
+}
+
+function formatGroupBadge(stats) {
+    const total = stats.count;
+    if (stats.x264Count > 0 && (stats.x265Count + stats.otherCount) > 0) {
+        const parts = [`${stats.x264Count} x264`];
+        if (stats.x265Count > 0) parts.push(`${stats.x265Count} x265`);
+        if (stats.otherCount > 0) parts.push(`${stats.otherCount} other`);
+        return { cls: "badge-mixed", text: `Mixed: ${parts.join(" / ")}` };
+    }
+    if (stats.x264Count === total && total > 0) {
+        return { cls: "badge-x264", text: "x264" };
+    }
+    if (stats.x265Count === total && total > 0) {
+        return { cls: "badge-x265", text: "x265" };
+    }
+    if (stats.x265Count > 0 && stats.otherCount > 0) {
+        return { cls: "badge-x265", text: `x265 + ${stats.otherCount} other` };
+    }
+    const dom = summarizeDistribution(stats.codecs);
+    return { cls: "badge-other", text: dom.label };
+}
+
+function formatGroupSummary(stats) {
+    if (stats.x264Bytes > 0) {
+        const savings = formatBytes(Math.round(stats.x264Bytes * 0.45));
+        return `<span class="group-summary group-summary-savings">Est. savings: ~${savings}</span>`;
+    }
+    if (stats.x264Count === 0 && stats.x265Count > 0) {
+        return `<span class="group-summary group-summary-done">All HEVC ✓</span>`;
+    }
+    return `<span class="group-summary">—</span>`;
+}
+
+function newGroupStats() {
+    return {
+        count: 0,
+        totalSize: 0,
+        x264Count: 0,
+        x265Count: 0,
+        otherCount: 0,
+        x264Bytes: 0,
+        codecs: new Map(),
+        resolutions: new Map(),
+        audios: new Map(),
+    };
+}
+
+function addItemToStats(stats, m) {
+    stats.count++;
+    stats.totalSize += m.fileSize;
+    if (m.isX264) {
+        stats.x264Count++;
+        stats.x264Bytes += m.fileSize;
+    } else if (m.isX265) {
+        stats.x265Count++;
+    } else {
+        stats.otherCount++;
+    }
+    const c = m.videoCodec || "Unknown";
+    stats.codecs.set(c, (stats.codecs.get(c) || 0) + 1);
+    const r = m.resolution || "Unknown";
+    stats.resolutions.set(r, (stats.resolutions.get(r) || 0) + 1);
+    const a = m.audioDisplay || "-";
+    stats.audios.set(a, (stats.audios.get(a) || 0) + 1);
+}
+
+function buildMediaGroups(items) {
+    const showMap = new Map();
+    const movies = [];
+
+    for (const m of items) {
+        if (!m.season) {
+            movies.push(m);
+            continue;
+        }
+
+        const showKey = (m.showDir || m.title || "").trim().toLowerCase();
+        let show = showMap.get(showKey);
+        if (!show) {
+            show = {
+                type: "show",
+                showKey,
+                title: m.title,
+                showDir: m.showDir || m.seasonDir || "",
+                minFullPath: m.fullPath,
+                stats: newGroupStats(),
+                seasonMap: new Map(),
+            };
+            showMap.set(showKey, show);
+        } else if (m.fullPath < show.minFullPath) {
+            // Order-independent determinism: pick display title & showDir from lexicographically smallest fullPath.
+            show.minFullPath = m.fullPath;
+            show.title = m.title;
+            show.showDir = m.showDir || m.seasonDir || show.showDir;
+        }
+        addItemToStats(show.stats, m);
+
+        const seasonKey = m.season;
+        let season = show.seasonMap.get(seasonKey);
+        if (!season) {
+            season = {
+                seasonKey,
+                seasonDir: m.seasonDir || m.showDir || "",
+                minFullPath: m.fullPath,
+                stats: newGroupStats(),
+                episodes: [],
+            };
+            show.seasonMap.set(seasonKey, season);
+        } else if (m.fullPath < season.minFullPath) {
+            season.minFullPath = m.fullPath;
+            season.seasonDir = m.seasonDir || season.seasonDir;
+        }
+        addItemToStats(season.stats, m);
+        season.episodes.push(m);
+    }
+
+    const shows = Array.from(showMap.values()).map(show => {
+        const seasons = Array.from(show.seasonMap.values()).sort((a, b) =>
+            a.seasonKey.localeCompare(b.seasonKey, undefined, { numeric: true })
+        );
+        for (const s of seasons) {
+            s.episodes.sort((a, b) => {
+                const epA = extractEpisodeNumber(a.fileName);
+                const epB = extractEpisodeNumber(b.fileName);
+                if (epA !== epB) return epA - epB;
+                return a.fileName.localeCompare(b.fileName, undefined, { numeric: true });
+            });
+            s.badge = formatGroupBadge(s.stats);
+            s.res = summarizeDistribution(s.stats.resolutions);
+            s.audio = summarizeDistribution(s.stats.audios);
+        }
+        show.seasons = seasons;
+        show.badge = formatGroupBadge(show.stats);
+        show.res = summarizeDistribution(show.stats.resolutions);
+        show.audio = summarizeDistribution(show.stats.audios);
+        return show;
+    });
+
+    return { shows, movies };
+}
+
+function renderMediaItemRow(m, extraClass = "") {
+    const escapedPath = escapeHtml(m.fullPath);
+    let badgeClass = "badge-other";
+    if (m.isX264) badgeClass = "badge-x264";
+    if (m.isX265) badgeClass = "badge-x265";
+    const rowCls = [m.isX264 ? "row-x264" : "", extraClass].filter(Boolean).join(" ");
+
+    return `
+        <tr class="${rowCls}">
+            <td><strong>${escapeHtml(m.title)}</strong></td>
+            <td style="color: var(--text-secondary)">${escapeHtml(m.season || "-")}</td>
+            <td><span class="badge ${badgeClass}">${escapeHtml(m.videoCodec)}</span></td>
+            <td><span style="color: var(--text-size)">${escapeHtml(m.resolution)}</span></td>
+            <td style="color: var(--text-secondary)">${escapeHtml(m.audioDisplay)}</td>
+            <td><span class="size-val">${m.sizeDisplay}</span></td>
+            <td style="color: var(--text-muted); font-size: 11px; max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(m.fileName)}">${escapeHtml(m.fileName)}</td>
+            <td>
+                <button class="btn-icon" data-path="${escapedPath}" title="Show in File Explorer" onclick="openExplorer(this.dataset.path)">📂 Reveal</button>
+                <button class="btn-icon" data-path="${escapedPath}" title="Play with Default Player" onclick="openFile(this.dataset.path)">▶ Play</button>
+            </td>
+        </tr>
+    `;
 }
 
 function sortMediaTable(column) {
@@ -439,6 +686,17 @@ function sortMediaTable(column) {
 }
 
 function sortAndRenderMediaTable() {
+    const tbody = document.getElementById("mediaTableBody");
+    if (currentMediaFiltered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No videos matching selected filters.</td></tr>`;
+        return;
+    }
+
+    if (mediaViewMode === "grouped") {
+        renderGroupedMediaTable(tbody);
+        return;
+    }
+
     currentMediaFiltered.sort((a, b) => {
         let valA = a[mediaSortCol];
         let valB = b[mediaSortCol];
@@ -448,34 +706,126 @@ function sortAndRenderMediaTable() {
         return mediaSortAsc ? valA - valB : valB - valA;
     });
 
-    const tbody = document.getElementById("mediaTableBody");
-    if (currentMediaFiltered.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No videos matching selected filters.</td></tr>`;
-        return;
-    }
+    tbody.innerHTML = currentMediaFiltered.map(m => renderMediaItemRow(m)).join("");
+}
 
-    tbody.innerHTML = currentMediaFiltered.map(m => {
-        const safePath = m.fullPath.replace(/\\/g, "\\\\");
-        let badgeClass = "badge-other";
-        if (m.isX264) badgeClass = "badge-x264";
-        if (m.isX265) badgeClass = "badge-x265";
+function renderGroupedMediaTable(tbody) {
+    const { shows, movies } = buildMediaGroups(currentMediaFiltered);
 
-        return `
-            <tr class="${m.isX264 ? "row-x264" : ""}">
-                <td><strong>${escapeHtml(m.title)}</strong></td>
-                <td style="color: #94a3b8">${escapeHtml(m.season || "-")}</td>
-                <td><span class="badge ${badgeClass}">${escapeHtml(m.videoCodec)}</span></td>
-                <td><span style="color: #cbd5e1">${escapeHtml(m.resolution)}</span></td>
-                <td style="color: #94a3b8">${escapeHtml(m.audioDisplay)}</td>
-                <td><span class="size-val">${m.sizeDisplay}</span></td>
-                <td style="color: #64748b; font-size: 11px; max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(m.fileName)}">${escapeHtml(m.fileName)}</td>
+    const topRows = [
+        ...shows,
+        ...movies.map(m => ({ type: "movie", item: m })),
+    ];
+
+    const getSortKey = (row) => {
+        if (row.type === "movie") {
+            const m = row.item;
+            switch (mediaSortCol) {
+                case "title": return m.title || "";
+                case "season": return 0;
+                case "videoCodec": return m.isX264 ? 1 : 0;
+                case "resolution": return m.resolution || "";
+                case "audioDisplay": return m.audioDisplay || "";
+                default: return m.fileSize || 0;
+            }
+        }
+        switch (mediaSortCol) {
+            case "title": return row.title || "";
+            case "season": return row.seasons.length;
+            case "videoCodec": return row.stats.x264Count;
+            case "resolution": return row.res.label || "";
+            case "audioDisplay": return row.audio.label || "";
+            default: return row.stats.totalSize;
+        }
+    };
+
+    topRows.sort((a, b) => {
+        const valA = getSortKey(a);
+        const valB = getSortKey(b);
+        let cmp = 0;
+        if (typeof valA === "string" || typeof valB === "string") {
+            cmp = String(valA).localeCompare(String(valB));
+        } else {
+            cmp = valA - valB;
+        }
+        if (cmp === 0) {
+            const tA = a.type === "movie" ? a.item.title : a.title;
+            const tB = b.type === "movie" ? b.item.title : b.title;
+            cmp = (tA || "").localeCompare(tB || "");
+        }
+        return mediaSortAsc ? cmp : -cmp;
+    });
+
+    const htmlParts = [];
+    for (const row of topRows) {
+        if (row.type === "movie") {
+            htmlParts.push(renderMediaItemRow(row.item));
+            continue;
+        }
+
+        const isShowExpanded = expandedShows.has(row.showKey);
+        const chevron = isShowExpanded ? "▼" : "▶";
+        const seasonLabel = row.seasons.length === 1 ? "1 season" : `${row.seasons.length} seasons`;
+        const epLabel = row.stats.count === 1 ? "1 ep" : `${row.stats.count} eps`;
+        const showCls = row.stats.x264Count > 0 ? "row-group-show row-group-has-x264" : "row-group-show";
+
+        htmlParts.push(`
+            <tr class="${showCls}" data-show-key="${escapeHtml(row.showKey)}" onclick="toggleShowGroup(this.dataset.showKey)">
                 <td>
-                    <button class="btn-icon" title="Show in File Explorer" onclick="openExplorer('${safePath}')">📂 Reveal</button>
-                    <button class="btn-icon" title="Play with Default Player" onclick="openFile('${safePath}')">▶ Play</button>
+                    <span class="group-chevron">${chevron}</span>
+                    <span style="margin-right: 5px;">📺</span>
+                    <strong>${escapeHtml(row.title)}</strong>
+                    <span class="group-meta">${epLabel}</span>
+                </td>
+                <td style="color: var(--text-secondary)">${seasonLabel}</td>
+                <td><span class="badge ${row.badge.cls}">${escapeHtml(row.badge.text)}</span></td>
+                <td><span style="color: var(--text-size)" title="${escapeHtml(row.res.tooltip)}">${escapeHtml(row.res.label)}</span></td>
+                <td style="color: var(--text-secondary)" title="${escapeHtml(row.audio.tooltip)}">${escapeHtml(row.audio.label)}</td>
+                <td><span class="size-val">${formatBytes(row.stats.totalSize)}</span></td>
+                <td>${formatGroupSummary(row.stats)}</td>
+                <td>
+                    <button class="btn-icon" data-path="${escapeHtml(row.showDir)}" title="Open Show Folder" onclick="event.stopPropagation(); openExplorer(this.dataset.path)">📂 Reveal</button>
                 </td>
             </tr>
-        `;
-    }).join("");
+        `);
+
+        if (!isShowExpanded) continue;
+
+        for (const season of row.seasons) {
+            const compKey = `${row.showKey}\x00${season.seasonKey}`;
+            const isSeasonExpanded = expandedSeasons.has(compKey);
+            const sChevron = isSeasonExpanded ? "▼" : "▶";
+            const sEpLabel = season.stats.count === 1 ? "1 ep" : `${season.stats.count} eps`;
+
+            htmlParts.push(`
+                <tr class="row-group-season" data-show-key="${escapeHtml(row.showKey)}" data-season-key="${escapeHtml(season.seasonKey)}" onclick="toggleSeasonGroup(this.dataset.showKey, this.dataset.seasonKey)">
+                    <td>
+                        <span class="group-chevron">${sChevron}</span>
+                        <span style="margin-right: 5px;">📁</span>
+                        <strong>${escapeHtml(season.seasonKey)}</strong>
+                    </td>
+                    <td style="color: var(--text-secondary)">${sEpLabel}</td>
+                    <td><span class="badge ${season.badge.cls}">${escapeHtml(season.badge.text)}</span></td>
+                    <td><span style="color: var(--text-size)" title="${escapeHtml(season.res.tooltip)}">${escapeHtml(season.res.label)}</span></td>
+                    <td style="color: var(--text-secondary)" title="${escapeHtml(season.audio.tooltip)}">${escapeHtml(season.audio.label)}</td>
+                    <td><span class="size-val">${formatBytes(season.stats.totalSize)}</span></td>
+                    <td>${formatGroupSummary(season.stats)}</td>
+                    <td>
+                        <button class="btn-icon" data-path="${escapeHtml(season.seasonDir)}" title="Open Season Folder" onclick="event.stopPropagation(); openExplorer(this.dataset.path)">📂 Reveal</button>
+                    </td>
+                </tr>
+            `);
+
+            if (!isSeasonExpanded) continue;
+
+            for (const ep of season.episodes) {
+                htmlParts.push(renderMediaItemRow(ep, "row-group-episode"));
+            }
+        }
+    }
+
+    tbody.innerHTML = htmlParts.join("");
+    updateExpandAllButton();
 }
 
 async function exportX264Csv() {
@@ -680,9 +1030,9 @@ function renderTopFilesTable() {
                 <td style="text-align: center;"><span class="rank-badge ${rankClass}">${idx + 1}</span></td>
                 <td>
                     <span style="margin-right: 6px;">${icon}</span>
-                    <strong style="color: #f8fafc;">${escapeHtml(f.name)}</strong>
+                    <strong style="color: var(--text-primary);">${escapeHtml(f.name)}</strong>
                 </td>
-                <td><span class="size-val" style="color: #38bdf8;">${f.sizeDisplay}</span></td>
+                <td><span class="size-val">${f.sizeDisplay}</span></td>
                 <td>
                     <span class="file-loc" data-path="${escapedPath}" title="Reveal in File Explorer: ${escapedPath}" onclick="openExplorer(this.dataset.path)">${escapeHtml(dirName)}</span>
                 </td>

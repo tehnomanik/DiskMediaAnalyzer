@@ -24,7 +24,7 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		BackgroundColour: &options.RGBA{R: 15, G: 23, B: 42, A: 1},
+		BackgroundColour: &options.RGBA{R: 26, G: 30, B: 38, A: 1},
 		OnStartup:        app.startup,
 		Bind: []interface{}{
 			app,

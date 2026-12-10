@@ -11,7 +11,7 @@
         <!-- Top App Header & Tabs -->
         <header class="app-header">
             <div class="brand">
-                <span class="brand-icon">⚡</span>
+                <img src="appicon.png" alt="Disk & Media Analyzer" class="brand-icon" />
                 <span class="brand-title">Disk & Media Analyzer</span>
                 <span class="tech-badge">Go + Wails</span>
             </div>
@@ -154,10 +154,20 @@
                                 <option value="SD">SD / 480p</option>
                             </select>
                         </div>
+                        <div class="select-wrapper">
+                            <label>View:</label>
+                            <select id="mediaViewMode" onchange="onMediaViewModeChange()">
+                                <option value="flat" selected>Flat List</option>
+                                <option value="grouped">Grouped (Show → Season)</option>
+                            </select>
+                        </div>
+                        <button id="btnToggleExpandAll" class="btn btn-secondary" onclick="toggleExpandAllShows()" style="display: none; padding: 4px 10px;">
+                            ⊞ Expand All
+                        </button>
                     </div>
                     <div class="search-box">
                         <span class="search-icon">🔍</span>
-                        <input type="text" id="mediaFilterInput" class="input-search" placeholder="Search title or file name..." oninput="filterMediaTable()">
+                        <input type="text" id="mediaFilterInput" class="input-search" placeholder="Search title, season, or file..." oninput="filterMediaTable()">
                     </div>
                 </div>
 
@@ -212,11 +222,11 @@
                 <table class="data-table" id="topFilesTable">
                     <thead>
                         <tr>
-                            <th style="width: 45px; text-align: center;">#</th>
-                            <th>Name</th>
-                            <th class="col-size" style="width: 100px;">Size</th>
+                            <th style="width: 48px; text-align: center;">#</th>
+                            <th style="width: 30%;">Name</th>
+                            <th class="col-size" style="width: 96px;">Size</th>
                             <th>Location</th>
-                            <th class="col-actions" style="width: 140px;">Actions</th>
+                            <th class="col-actions" style="width: 155px;">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="topFilesBody"></tbody>

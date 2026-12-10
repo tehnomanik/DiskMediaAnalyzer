@@ -35,13 +35,13 @@ var categoryNames = [CategoryCount]string{
 }
 
 var categoryColors = [CategoryCount]string{
-	CatVideo:     "#8b5cf6",
-	CatArchive:   "#f59e0b",
-	CatAudio:     "#06b6d4",
-	CatDocCode:   "#3b82f6",
-	CatSystemApp: "#ef4444",
-	CatImage:     "#10b981",
-	CatOther:     "#64748b",
+	CatVideo:     "#9685b3",
+	CatArchive:   "#c49a6c",
+	CatAudio:     "#6c9eb0",
+	CatDocCode:   "#5e81ac",
+	CatSystemApp: "#b86b72",
+	CatImage:     "#7ea88b",
+	CatOther:     "#646e82",
 }
 
 // CategoryName returns the display name for a CategoryID.

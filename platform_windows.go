@@ -44,7 +44,12 @@ func getPlatformDrives() []DriveInfo {
 }
 
 func openPlatformExplorer(path string) {
-	if _, err := os.Stat(path); err != nil {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	if fi.IsDir() {
+		exec.Command("explorer.exe", path).Start()
 		return
 	}
 	exec.Command("explorer.exe", "/select,", path).Start()

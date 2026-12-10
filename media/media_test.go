@@ -652,6 +652,150 @@ func TestCacheHalvingEviction(t *testing.T) {
 	}
 }
 
+func TestExtractTitlesAndSeasonAndDirs(t *testing.T) {
+	sep := string(filepath.Separator)
+	base := filepath.Join(t.TempDir(), "Media")
+
+	cases := []struct {
+		name          string
+		root          string
+		relPath       string
+		wantTitle     string
+		wantSeason    string
+		wantShow      string
+		wantSeasonDir string
+	}{
+		{
+			name:          "standard_season_1_padding_regression",
+			root:          filepath.Join(base, "TV"),
+			relPath:       filepath.Join("Breaking Bad", "Season 1", "ep01.mkv"),
+			wantTitle:     "Breaking Bad",
+			wantSeason:    "S01",
+			wantShow:      filepath.Join(base, "TV", "Breaking Bad"),
+			wantSeasonDir: filepath.Join(base, "TV", "Breaking Bad", "Season 1"),
+		},
+		{
+			name:          "season_underscore_variant",
+			root:          filepath.Join(base, "TV"),
+			relPath:       filepath.Join("Dark", "Season_02", "ep.mkv"),
+			wantTitle:     "Dark",
+			wantSeason:    "S02",
+			wantShow:      filepath.Join(base, "TV", "Dark"),
+			wantSeasonDir: filepath.Join(base, "TV", "Dark", "Season_02"),
+		},
+		{
+			name:          "S_dot_and_underscore_variants",
+			root:          filepath.Join(base, "TV"),
+			relPath:       filepath.Join("Andor", "S.5", "ep.mkv"),
+			wantTitle:     "Andor",
+			wantSeason:    "S05",
+			wantShow:      filepath.Join(base, "TV", "Andor"),
+			wantSeasonDir: filepath.Join(base, "TV", "Andor", "S.5"),
+		},
+		{
+			name:          "S_underscore_variant",
+			root:          filepath.Join(base, "TV"),
+			relPath:       filepath.Join("Andor", "S_6", "ep.mkv"),
+			wantTitle:     "Andor",
+			wantSeason:    "S06",
+			wantShow:      filepath.Join(base, "TV", "Andor"),
+			wantSeasonDir: filepath.Join(base, "TV", "Andor", "S_6"),
+		},
+		{
+			name:          "specials_folder",
+			root:          filepath.Join(base, "TV"),
+			relPath:       filepath.Join("Sherlock", "Specials", "special.mkv"),
+			wantTitle:     "Sherlock",
+			wantSeason:    "S00",
+			wantShow:      filepath.Join(base, "TV", "Sherlock"),
+			wantSeasonDir: filepath.Join(base, "TV", "Sherlock", "Specials"),
+		},
+		{
+			name:          "arbitrary_deep_nesting",
+			root:          base,
+			relPath:       filepath.Join("Library", "TV", "Breaking Bad", "Season 04", "ep01.mkv"),
+			wantTitle:     "Breaking Bad",
+			wantSeason:    "S04",
+			wantShow:      filepath.Join(base, "Library", "TV", "Breaking Bad"),
+			wantSeasonDir: filepath.Join(base, "Library", "TV", "Breaking Bad", "Season 04"),
+		},
+		{
+			name:          "single_show_folder_as_root",
+			root:          filepath.Join(base, "TV", "Breaking Bad"),
+			relPath:       filepath.Join("Season 01", "ep01.mkv"),
+			wantTitle:     "Breaking Bad",
+			wantSeason:    "S01",
+			wantShow:      filepath.Join(base, "TV", "Breaking Bad"),
+			wantSeasonDir: filepath.Join(base, "TV", "Breaking Bad", "Season 01"),
+		},
+		{
+			name:          "single_season_folder_as_root",
+			root:          filepath.Join(base, "TV", "Breaking Bad", "Season 01"),
+			relPath:       "ep01.mkv",
+			wantTitle:     "Breaking Bad",
+			wantSeason:    "S01",
+			wantShow:      filepath.Join(base, "TV", "Breaking Bad"),
+			wantSeasonDir: filepath.Join(base, "TV", "Breaking Bad", "Season 01"),
+		},
+		{
+			name:          "flat_show_folder_with_3digit_episode",
+			root:          filepath.Join(base, "TV"),
+			relPath:       filepath.Join("One Piece", "One.Piece.S01E105.mkv"),
+			wantTitle:     "One Piece",
+			wantSeason:    "S01",
+			wantShow:      filepath.Join(base, "TV", "One Piece"),
+			wantSeasonDir: filepath.Join(base, "TV", "One Piece"),
+		},
+		{
+			name:          "movie_no_season",
+			root:          filepath.Join(base, "Movies"),
+			relPath:       filepath.Join("Inception (2010)", "Inception.mkv"),
+			wantTitle:     "Inception (2010)",
+			wantSeason:    "",
+			wantShow:      filepath.Join(base, "Movies", "Inception (2010)"),
+			wantSeasonDir: filepath.Join(base, "Movies", "Inception (2010)"),
+		},
+		{
+			name:          "nested_disc1_under_season_shares_show_dir",
+			root:          filepath.Join(base, "TV"),
+			relPath:       filepath.Join("Lost", "Season 1", "Disc 1", "ep01.mkv"),
+			wantTitle:     "Lost",
+			wantSeason:    "S01",
+			wantShow:      filepath.Join(base, "TV", "Lost"),
+			wantSeasonDir: filepath.Join(base, "TV", "Lost", "Season 1", "Disc 1"),
+		},
+		{
+			name:          "nested_disc2_under_season_shares_show_dir",
+			root:          filepath.Join(base, "TV"),
+			relPath:       filepath.Join("Lost", "Season 1", "Disc 2", "ep05.mkv"),
+			wantTitle:     "Lost",
+			wantSeason:    "S01",
+			wantShow:      filepath.Join(base, "TV", "Lost"),
+			wantSeasonDir: filepath.Join(base, "TV", "Lost", "Season 1", "Disc 2"),
+		},
+	}
+
+	_ = sep
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fullPath := filepath.Join(tc.root, tc.relPath)
+			info := buildMediaFileInfo(fullPath, tc.root, 1024, ProbeResult{VideoCodec: "x265"})
+			if info.Title != tc.wantTitle {
+				t.Errorf("Title = %q, want %q", info.Title, tc.wantTitle)
+			}
+			if info.Season != tc.wantSeason {
+				t.Errorf("Season = %q, want %q", info.Season, tc.wantSeason)
+			}
+			if info.ShowDir != tc.wantShow {
+				t.Errorf("ShowDir = %q, want %q", info.ShowDir, tc.wantShow)
+			}
+			if info.DirectoryPath != tc.wantSeasonDir {
+				t.Errorf("SeasonDir (DirectoryPath) = %q, want %q", info.DirectoryPath, tc.wantSeasonDir)
+			}
+		})
+	}
+}
+
 // --------------------------------------------------------------------------------
 // Fuzz Targets & Microbenchmarks
 // --------------------------------------------------------------------------------

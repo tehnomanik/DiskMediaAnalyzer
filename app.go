@@ -81,6 +81,8 @@ type MediaItemDto struct {
 	Season       string `json:"season"`
 	FileName     string `json:"fileName"`
 	FullPath     string `json:"fullPath"`
+	ShowDir      string `json:"showDir"`
+	SeasonDir    string `json:"seasonDir"`
 	FileSize     int64  `json:"fileSize"`
 	SizeDisplay  string `json:"sizeDisplay"`
 	VideoCodec   string `json:"videoCodec"`
@@ -509,6 +511,8 @@ func (a *App) runMediaScan(folder string, bypassCache bool) MediaScanResult {
 			Season:       m.Season,
 			FileName:     m.FileName,
 			FullPath:     m.FullPath,
+			ShowDir:      m.ShowDir,
+			SeasonDir:    m.DirectoryPath,
 			FileSize:     m.FileSize,
 			SizeDisplay:  media.FormatBytes(m.FileSize),
 			VideoCodec:   m.VideoCodec,
