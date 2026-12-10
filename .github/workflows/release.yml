@@ -1,0 +1,190 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-version:
+    name: Resolve Version & Test
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      semver: ${{ steps.ver.outputs.semver }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}" }
+          if (-not $tag.StartsWith("v")) { $tag = "v$tag" }
+          $raw = $tag.TrimStart("v")
+          $semver = ($raw -split "-")[0]
+          $pre = if ($raw -match "-") { "true" } else { "false" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "semver=$semver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$pre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run unit & race tests
+        run: |
+          go vet ./...
+          go test -race ./...
+
+  build-windows:
+    name: Build Windows (amd64)
+    needs: resolve-version
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+
+      - name: Stamp version in wails.json
+        shell: pwsh
+        run: |
+          $cfg = Get-Content wails.json -Raw | ConvertFrom-Json
+          $cfg.info.productVersion = "${{ needs.resolve-version.outputs.semver }}"
+          $cfg | ConvertTo-Json -Depth 10 | Set-Content wails.json -Encoding UTF8
+
+      - name: Build Windows binary
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.resolve-version.outputs.tag }}"
+          wails build -s -o DiskMediaAnalyzer.exe -ldflags "-X main.AppVersion=$ver"
+
+      # Optional code signing hook (SignPath Foundation or Microsoft Trusted Signing):
+      # Sign build\bin\DiskMediaAnalyzer.exe here before packaging.
+
+      - name: Package Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build\bin\DiskMediaAnalyzer.exe dist\DiskMediaAnalyzer-windows-amd64.exe
+          Compress-Archive -Path build\bin\DiskMediaAnalyzer.exe, README.md, LICENSE -DestinationPath dist\DiskMediaAnalyzer-windows-amd64.zip -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/*
+
+  build-linux:
+    name: Build Linux (amd64)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install GTK / WebKit2GTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config build-essential
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+
+      - name: Build Linux binary
+        run: |
+          wails build -s -o DiskMediaAnalyzer -tags webkit2_41 -ldflags "-X main.AppVersion=${{ needs.resolve-version.outputs.tag }}"
+
+      - name: Package Linux artifact
+        run: |
+          mkdir -p dist
+          tar -czf dist/DiskMediaAnalyzer-linux-amd64.tar.gz -C build/bin DiskMediaAnalyzer -C ../.. README.md LICENSE
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/*
+
+  build-macos:
+    name: Build macOS (universal)
+    needs: resolve-version
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+
+      - name: Build macOS universal app
+        run: |
+          wails build -s -platform darwin/universal -ldflags "-X main.AppVersion=${{ needs.resolve-version.outputs.tag }}"
+
+      - name: Package macOS artifact
+        run: |
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent build/bin/DiskMediaAnalyzer.app dist/DiskMediaAnalyzer-macos-universal.zip
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [resolve-version, build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-files
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-version.outputs.tag }}
+          name: Disk & Media Analyzer ${{ needs.resolve-version.outputs.tag }}
+          prerelease: ${{ needs.resolve-version.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: release-files/*

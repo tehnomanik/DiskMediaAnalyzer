@@ -19,10 +19,26 @@ const expandedSeasons = new Set();
 
 // Initialize on page load
 window.addEventListener("DOMContentLoaded", () => {
+    initAppVersion();
     initDefaultPath();
     initProgressEvents();
     setStatus(false, "Ready. Enter a folder or browse, then click 'Scan Disk' or 'Analyze Collection'.");
 });
+
+async function initAppVersion() {
+    const backend = getBackend();
+    if (!backend || !backend.GetAppVersion) return;
+    try {
+        const ver = await backend.GetAppVersion();
+        const badge = document.getElementById("appVersionBadge");
+        if (badge && ver) {
+            badge.textContent = ver;
+            badge.style.display = "inline-block";
+        }
+    } catch (e) {
+        console.error("Error reading app version:", e);
+    }
+}
 
 function initProgressEvents() {
     if (window.runtime && window.runtime.EventsOn) {

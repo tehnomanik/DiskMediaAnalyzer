@@ -78,6 +78,17 @@ go build -tags desktop,production -ldflags "-s -w -H windowsgui" -o DiskMediaAna
 wails build -s -o DiskMediaAnalyzer -tags webkit2_41
 ```
 
+## Releases & Versioning
+
+Tagged releases (`v*.*.*`) automatically trigger [`.github/workflows/release.yml`](.github/workflows/release.yml) to test and publish Windows (`amd64`), Linux (`amd64`), and macOS (`universal`) binaries along with `SHA256SUMS.txt`:
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+> **Windows SmartScreen Note:** Unsigned open-source binaries may trigger *"Windows protected your PC"* on first launch. Click **More info → Run anyway**, verify the checksum against `SHA256SUMS.txt`, or build directly from source above.
+
 ## License
 
 This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.

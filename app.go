@@ -149,6 +149,11 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 }
 
+// GetAppVersion returns the build-injected application version (e.g. "v1.0.0" or "dev").
+func (a *App) GetAppVersion() string {
+	return AppVersion
+}
+
 // GetSystemDrives returns all available drives with space metrics
 func (a *App) GetSystemDrives() []DriveInfo {
 	return getPlatformDrives()
