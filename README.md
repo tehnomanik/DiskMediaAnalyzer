@@ -8,6 +8,10 @@
   A fast, lightweight desktop application built with <strong>Go + Wails v2</strong> to analyze hard drive folder sizes and inspect movie &amp; TV show collections for <strong>x264 ➔ x265 (HEVC)</strong> migration.
 </p>
 
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+</p>
+
 ## Features
 
 ### Disk Space Analyzer
@@ -37,7 +41,8 @@ DiskMediaAnalyzer/
 ├── frontend/dist/          # Embedded HTML5/CSS3/ES6 UI (index.html, app.js, style.css)
 ├── build/                  # App icons, Windows manifest/installer, macOS plist
 ├── wails.json              # Wails project configuration
-└── go.mod / go.sum         # Go module dependencies
+├── go.mod / go.sum         # Go module dependencies
+└── LICENSE                 # MIT License
 ```
 
 ## Build Instructions
@@ -72,3 +77,7 @@ go build -tags desktop,production -ldflags "-s -w -H windowsgui" -o DiskMediaAna
 ```bash
 wails build -s -o DiskMediaAnalyzer -tags webkit2_41
 ```
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.

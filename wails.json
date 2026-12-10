@@ -7,5 +7,12 @@
   "author": {
     "name": "tehnomanik",
     "email": ""
+  },
+  "info": {
+    "companyName": "tehnomanik",
+    "productName": "Disk & Media Analyzer",
+    "productVersion": "1.0.0",
+    "copyright": "Copyright (c) 2026 tehnomanik (MIT License)",
+    "comments": "Fast, lightweight disk space analyzer and x264 to x265 media collection inspector."
   }
 }
