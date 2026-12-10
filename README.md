@@ -1,0 +1,68 @@
+# Disk & Media Analyzer
+
+A fast, lightweight desktop application built with **Go + Wails v2** to analyze hard drive folder sizes and inspect movie & TV show collections for **x264 ➔ x265 (HEVC)** migration.
+
+## Features
+
+### Disk Space Analyzer
+- Recursive directory traversal with permission-error resilience and symlink/junction loop avoidance.
+- **Storage Breakdown by Category**: Color-coded segmented bar and legend across Videos, Archives/Disk Images, Audio, Documents/Code, System/Apps, Images, and Other.
+- **Top 20 Largest Files Drawer**: Interactive modal showcasing the 20 largest files across the scanned tree with one-click Reveal and Open actions.
+- **In-Memory Navigation Cache**: Instant breadcrumb, drill-down, and parent navigation without redundant rescans.
+- Sortable table with live search filtering and human-readable sizes.
+
+### Media Collection (x264 ➔ x265) Assistant
+- Automatic detection of movie titles and TV show seasons (`S01`, `S02`).
+- **Native Deep Container Inspection**: Parses MKV (EBML/Matroska) and MP4 (`moov`/`trak`/`mdia`/`stbl`) headers directly in Go — no FFmpeg required.
+- Detects video codecs (`x264/AVC` vs `x265/HEVC`), resolutions (`4K`, `1080p`, `720p`, `SD`), and audio formats/channels (`7.1`, `5.1`, `Stereo`, `DTS`, `AC3`, `TrueHD`, `AAC`).
+- Real-time estimated space savings calculation (~45% expected reduction).
+- Filter by codec (default: **All Codecs**), resolution, and live title search.
+- Direct OS file explorer reveal, media playback, and CSV export of x264 migration candidates.
+
+## Project Structure
+
+```text
+DiskMediaAnalyzer/
+├── main.go                 # Wails app entry point & window configuration
+├── app.go                  # Backend API bindings exposed to the frontend
+├── platform_*.go           # OS-specific drive, explorer, and open helpers
+├── scanner/scanner.go      # Recursive disk space & category scanner
+├── media/media.go          # Native MKV/MP4 container & codec inspector
+├── frontend/dist/          # Embedded HTML5/CSS3/ES6 UI (index.html, app.js, style.css)
+├── build/                  # App icons, Windows manifest/installer, macOS plist
+├── wails.json              # Wails project configuration
+└── go.mod / go.sum         # Go module dependencies
+```
+
+## Build Instructions
+
+### Windows
+```powershell
+go build -tags desktop,production -ldflags "-s -w -H windowsgui" -o DiskMediaAnalyzer.exe .
+```
+*(Or using Wails CLI: `wails build -s -o DiskMediaAnalyzer.exe`)*
+
+### Linux (Debian, Ubuntu, Fedora, Arch)
+
+**Prerequisites:**
+- **Debian 12+ / Ubuntu 23.04+ / Linux Mint 22+**:
+  ```bash
+  sudo apt update && sudo apt install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config build-essential
+  ```
+- **Debian 11 / Ubuntu 20.04–22.04**:
+  ```bash
+  sudo apt update && sudo apt install -y libgtk-3-dev libwebkit2gtk-4.0-dev pkg-config build-essential
+  ```
+- **Fedora / RHEL**:
+  ```bash
+  sudo dnf install -y gtk3-devel webkit2gtk4.1-devel
+  ```
+- **Arch Linux**:
+  ```bash
+  sudo pacman -S gtk3 webkit2gtk-4.1
+  ```
+
+**Build:**
+```bash
+wails build -s -o DiskMediaAnalyzer -tags webkit2_41
+```

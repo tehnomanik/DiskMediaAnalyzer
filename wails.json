@@ -1,0 +1,11 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "DiskMediaAnalyzer",
+  "outputfilename": "DiskMediaAnalyzer",
+  "frontend:install": "",
+  "frontend:build": "",
+  "author": {
+    "name": "tehnomanik",
+    "email": ""
+  }
+}

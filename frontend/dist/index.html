@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Disk & Media Collection Analyzer</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="app">
+        <!-- Top App Header & Tabs -->
+        <header class="app-header">
+            <div class="brand">
+                <span class="brand-icon">⚡</span>
+                <span class="brand-title">Disk & Media Analyzer</span>
+                <span class="tech-badge">Go + Wails</span>
+            </div>
+            <nav class="nav-tabs">
+                <button id="tabBtnDisk" class="tab-btn active" onclick="switchTab('disk')">
+                    📁 Disk Space Analyzer
+                </button>
+                <button id="tabBtnMedia" class="tab-btn" onclick="switchTab('media')">
+                    🎬 Movies & TV Shows (x264 ➔ x265)
+                </button>
+            </nav>
+        </header>
+
+        <!-- MAIN CONTENT AREA -->
+        <main class="app-main">
+            <!-- TAB 1: DISK SPACE ANALYZER -->
+            <section id="diskTab" class="tab-content active">
+                <!-- Navigation & Controls -->
+                <div class="toolbar">
+                    <button id="btnUp" class="btn btn-secondary" title="Go to parent directory" onclick="navigateUp()">
+                        ⬆ Up
+                    </button>
+                    <div class="breadcrumbs" id="breadcrumbs">
+                        <span class="crumb active">C:\</span>
+                    </div>
+                    <div class="path-controls">
+                        <input type="text" id="diskPathInput" class="input-text" placeholder="Enter drive or folder path (e.g. C:\)..." value="C:\">
+                        <button class="btn btn-secondary" onclick="browseDiskFolder()">📁 Browse</button>
+                        <button id="btnScanDisk" class="btn btn-primary" onclick="startDiskScan(null, true)">▶ Scan Disk</button>
+                    </div>
+                </div>
+
+                <!-- Category Storage Breakdown Bar -->
+                <div id="categoryContainer" class="category-card" style="display: none;">
+                    <div class="category-header">
+                        <span class="category-title">📊 Storage Breakdown by Type</span>
+                        <div class="category-legend" id="categoryLegend"></div>
+                    </div>
+                    <div class="category-bar-wrapper">
+                        <div class="category-bar" id="categoryBar"></div>
+                    </div>
+                </div>
+
+                <!-- Filter & Table Controls -->
+                <div class="table-toolbar">
+                    <div class="search-box">
+                        <span class="search-icon">🔍</span>
+                        <input type="text" id="diskFilterInput" class="input-search" placeholder="Filter folders and files..." oninput="filterDiskTable()">
+                    </div>
+                    <div class="toolbar-center">
+                        <button id="btnTopFiles" class="btn btn-secondary btn-top-files" onclick="toggleTopFilesModal(true)" style="display: none;">
+                            ⚡ Top 20 Largest Files
+                        </button>
+                    </div>
+                    <div class="table-summary" id="diskTableSummary">
+                        0 items (0 GB)
+                    </div>
+                </div>
+
+                <!-- Results Table -->
+                <div class="table-wrapper">
+                    <table class="data-table" id="diskTable">
+                        <thead>
+                            <tr>
+                                <th class="col-sort" onclick="sortDiskTable('name')">Name <span id="sort-name"></span></th>
+                                <th class="col-sort col-size" onclick="sortDiskTable('size')">Size <span id="sort-size">▼</span></th>
+                                <th class="col-sort col-pct" onclick="sortDiskTable('percent')">% Space <span id="sort-percent"></span></th>
+                                <th class="col-sort col-items" onclick="sortDiskTable('fileCount')">Items <span id="sort-fileCount"></span></th>
+                                <th class="col-actions">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="diskTableBody">
+                            <tr>
+                                <td colspan="5" class="empty-state">Select a drive or click "Scan Disk" to begin analyzing.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- TAB 2: MOVIES & TV SHOWS (x264 -> x265) -->
+            <section id="mediaTab" class="tab-content">
+                <!-- Media Toolbar -->
+                <div class="toolbar">
+                    <div class="media-controls">
+                        <label class="control-label">Media Library:</label>
+                        <input type="text" id="mediaPathInput" class="input-text" placeholder="Select your Movies or TV Shows directory...">
+                        <button class="btn btn-secondary" onclick="browseMediaFolder()">📁 Browse</button>
+                        <button id="btnScanMedia" class="btn btn-primary" onclick="startMediaScan()">▶ Analyze Collection</button>
+                        <button class="btn btn-export" onclick="exportX264Csv()">📋 Export x264 List (.csv)</button>
+                    </div>
+                </div>
+
+                <!-- KPI Dashboard Cards -->
+                <div class="kpi-grid">
+                    <div class="kpi-card kpi-total">
+                        <div class="kpi-label">TOTAL MEDIA</div>
+                        <div class="kpi-value" id="kpiTotal">0 files</div>
+                        <div class="kpi-sub" id="kpiTotalSize">0 GB analyzed</div>
+                    </div>
+                    <div class="kpi-card kpi-x264">
+                        <div class="kpi-label">x264 (NEEDS MIGRATION)</div>
+                        <div class="kpi-value" id="kpiX264">0 files</div>
+                        <div class="kpi-sub" id="kpiX264Size">0 GB to re-encode</div>
+                    </div>
+                    <div class="kpi-card kpi-x265">
+                        <div class="kpi-label">x265 (HEVC MIGRATED)</div>
+                        <div class="kpi-value" id="kpiX265">0 files</div>
+                        <div class="kpi-sub" id="kpiX265Size">0 GB modern HEVC</div>
+                    </div>
+                    <div class="kpi-card kpi-savings">
+                        <div class="kpi-label">EST. SPACE SAVINGS</div>
+                        <div class="kpi-value" id="kpiSavings">~0 GB</div>
+                        <div class="kpi-sub">~45% potential reduction</div>
+                    </div>
+                </div>
+
+                <!-- Media Filter & Search Toolbar -->
+                <div class="table-toolbar">
+                    <div class="filter-group">
+                        <div class="select-wrapper">
+                            <label>Codec:</label>
+                            <select id="mediaCodecFilter" onchange="filterMediaTable()">
+                                <option value="all" selected>All Codecs</option>
+                                <option value="x264">x264 only (Needs Migration)</option>
+                                <option value="x265">x265 only (Migrated)</option>
+                                <option value="other">Other Codecs</option>
+                            </select>
+                        </div>
+                        <div class="select-wrapper">
+                            <label>Resolution:</label>
+                            <select id="mediaResFilter" onchange="filterMediaTable()">
+                                <option value="all">All Resolutions</option>
+                                <option value="4K">4K (2160p)</option>
+                                <option value="1080p">1080p (FHD)</option>
+                                <option value="720p">720p (HD)</option>
+                                <option value="SD">SD / 480p</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="search-box">
+                        <span class="search-icon">🔍</span>
+                        <input type="text" id="mediaFilterInput" class="input-search" placeholder="Search title or file name..." oninput="filterMediaTable()">
+                    </div>
+                </div>
+
+                <!-- Media Table -->
+                <div class="table-wrapper">
+                    <table class="data-table" id="mediaTable">
+                        <thead>
+                            <tr>
+                                <th class="col-sort" onclick="sortMediaTable('title')">Title <span id="m-sort-title"></span></th>
+                                <th class="col-sort col-season" onclick="sortMediaTable('season')">Season <span id="m-sort-season"></span></th>
+                                <th class="col-sort col-codec" onclick="sortMediaTable('videoCodec')">Codec <span id="m-sort-videoCodec"></span></th>
+                                <th class="col-sort col-res" onclick="sortMediaTable('resolution')">Resolution <span id="m-sort-resolution"></span></th>
+                                <th class="col-sort col-audio" onclick="sortMediaTable('audioDisplay')">Audio <span id="m-sort-audioDisplay"></span></th>
+                                <th class="col-sort col-size" onclick="sortMediaTable('fileSize')">Size <span id="m-sort-fileSize">▼</span></th>
+                                <th class="col-filename">File Name</th>
+                                <th class="col-actions">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="mediaTableBody">
+                            <tr>
+                                <td colspan="8" class="empty-state">Select your Movies or TV Shows directory and click "Analyze Collection".</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </main>
+
+        <!-- Persistent Bottom Status Bar -->
+        <footer class="app-status-bar">
+            <div class="status-left">
+                <span id="statusSpinner" class="spinner hidden"></span>
+                <span id="statusText">Ready. Select a folder to begin.</span>
+            </div>
+            <div class="status-right" id="statusExtra">
+                Single-File Standalone • Go + Wails
+            </div>
+        </footer>
+    </div>
+
+    <!-- Top 20 Largest Files Modal -->
+    <div id="topFilesModal" class="modal-backdrop" style="display: none;" onclick="if(event.target === this) toggleTopFilesModal(false)">
+        <div class="modal-card">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <h3>⚡ Top 20 Largest Files</h3>
+                    <span id="topFilesSub" class="modal-subtitle"></span>
+                </div>
+                <button class="modal-close" onclick="toggleTopFilesModal(false)">✕</button>
+            </div>
+            <div class="modal-body">
+                <table class="data-table" id="topFilesTable">
+                    <thead>
+                        <tr>
+                            <th style="width: 45px; text-align: center;">#</th>
+                            <th>Name</th>
+                            <th class="col-size" style="width: 100px;">Size</th>
+                            <th>Location</th>
+                            <th class="col-actions" style="width: 140px;">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="topFilesBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

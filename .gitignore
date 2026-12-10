@@ -1,0 +1,24 @@
+# Build outputs & binaries
+build/bin/
+*.exe
+*.zip
+*.dll
+*.so
+*.dylib
+DiskMediaAnalyzer
+
+# Wails / Frontend generated & dependencies
+frontend/wailsjs/
+node_modules/
+
+# Go caches & logs
+.gocache/
+stdout.txt
+stderr.txt
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
