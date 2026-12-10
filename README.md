@@ -1,6 +1,12 @@
-# Disk & Media Analyzer
+<p align="center">
+  <img src="build/appicon.png" alt="Disk & Media Analyzer" width="128" height="128" />
+</p>
 
-A fast, lightweight desktop application built with **Go + Wails v2** to analyze hard drive folder sizes and inspect movie & TV show collections for **x264 ➔ x265 (HEVC)** migration.
+<h1 align="center">Disk &amp; Media Analyzer</h1>
+
+<p align="center">
+  A fast, lightweight desktop application built with <strong>Go + Wails v2</strong> to analyze hard drive folder sizes and inspect movie &amp; TV show collections for <strong>x264 ➔ x265 (HEVC)</strong> migration.
+</p>
 
 ## Features
 
