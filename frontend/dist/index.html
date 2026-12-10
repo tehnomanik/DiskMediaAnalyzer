@@ -41,6 +41,7 @@
                         <input type="text" id="diskPathInput" class="input-text" placeholder="Enter drive or folder path (e.g. C:\)..." value="C:\">
                         <button class="btn btn-secondary" onclick="browseDiskFolder()">📁 Browse</button>
                         <button id="btnScanDisk" class="btn btn-primary" onclick="startDiskScan(null, true)">▶ Scan Disk</button>
+                        <button id="btnCancelScan" class="btn btn-danger" onclick="cancelDiskScan()" style="display: none;">✕ Cancel</button>
                     </div>
                 </div>
 
@@ -57,13 +58,13 @@
 
                 <!-- Filter & Table Controls -->
                 <div class="table-toolbar">
-                    <div class="search-box">
-                        <span class="search-icon">🔍</span>
-                        <input type="text" id="diskFilterInput" class="input-search" placeholder="Filter folders and files..." oninput="filterDiskTable()">
-                    </div>
-                    <div class="toolbar-center">
+                    <div class="toolbar-left">
+                        <div class="search-box">
+                            <span class="search-icon">🔍</span>
+                            <input type="text" id="diskFilterInput" class="input-search" placeholder="Filter folders and files..." oninput="filterDiskTable()">
+                        </div>
                         <button id="btnTopFiles" class="btn btn-secondary btn-top-files" onclick="toggleTopFilesModal(true)" style="display: none;">
-                            ⚡ Top 20 Largest Files
+                            ⚡ Top 100 Largest Files
                         </button>
                     </div>
                     <div class="table-summary" id="diskTableSummary">
@@ -195,12 +196,12 @@
         </footer>
     </div>
 
-    <!-- Top 20 Largest Files Modal -->
+    <!-- Top 100 Largest Files Modal -->
     <div id="topFilesModal" class="modal-backdrop" style="display: none;" onclick="if(event.target === this) toggleTopFilesModal(false)">
         <div class="modal-card">
             <div class="modal-header">
                 <div class="modal-title-group">
-                    <h3>⚡ Top 20 Largest Files</h3>
+                    <h3>⚡ Top 100 Largest Files</h3>
                     <span id="topFilesSub" class="modal-subtitle"></span>
                 </div>
                 <button class="modal-close" onclick="toggleTopFilesModal(false)">✕</button>

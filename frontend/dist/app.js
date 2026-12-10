@@ -3,15 +3,8 @@ let currentDiskData = null;
 let currentDiskFiltered = [];
 let diskSortCol = "size";
 let diskSortAsc = false;
-const diskScanCache = new Map();
-
-function normalizePath(p) {
-    if (!p) return "";
-    let s = p.trim().replace(/\//g, "\\");
-    if (s.length === 2 && s[1] === ':') s += "\\";
-    if (s.length > 3 && s.endsWith("\\")) s = s.slice(0, -1);
-    return s.toLowerCase();
-}
+let currentScanTarget = "";
+let diskScanToken = 0;
 
 let currentMediaData = null;
 let currentMediaFiltered = [];
@@ -21,8 +14,21 @@ let mediaSortAsc = false;
 // Initialize on page load
 window.addEventListener("DOMContentLoaded", () => {
     initDefaultPath();
+    initProgressEvents();
     setStatus(false, "Ready. Enter a folder or browse, then click 'Scan Disk' or 'Analyze Collection'.");
 });
+
+function initProgressEvents() {
+    if (window.runtime && window.runtime.EventsOn) {
+        window.runtime.EventsOn("disk:progress", (p) => {
+            if (!p) return;
+            const files = (p.filesScanned || 0).toLocaleString();
+            const bytes = formatBytes(p.bytesScanned || 0);
+            const skipped = p.skippedDirs > 0 ? ` | ${p.skippedDirs} protected skipped` : "";
+            setStatus(true, `Scanning ${currentScanTarget}... ${files} files (${bytes})${skipped}`);
+        });
+    }
+}
 
 // Helper to safely get Wails App backend
 function getBackend() {
@@ -85,62 +91,84 @@ function navigateUp() {
     }
 }
 
+function cancelDiskScan() {
+    const backend = getBackend();
+    if (backend && backend.CancelDiskScan) {
+        backend.CancelDiskScan();
+        setStatus(true, "Cancelling disk scan...");
+    }
+}
+
 async function startDiskScan(targetPath, forceRefresh = false) {
     const rawPath = targetPath || document.getElementById("diskPathInput").value.trim();
     if (!rawPath) return;
 
-    document.getElementById("diskPathInput").value = rawPath;
-    const key = normalizePath(rawPath);
-
-    // Instant In-Memory Cache Lookup (0ms navigation on back / breadcrumbs / previously scanned folders)
-    if (!forceRefresh && diskScanCache.has(key)) {
-        const cached = diskScanCache.get(key);
-        currentDiskData = cached;
-
-        updateBreadcrumbs(cached.currentPath || rawPath);
-        document.getElementById("btnUp").disabled = !cached.parentPath;
-
-        filterDiskTable();
-        renderDiskExtras(cached);
-        setStatus(false, `Loaded from cache (0 ms) | Total: ${cached.totalDisplay} across ${cached.entries ? cached.entries.length : 0} items`);
-        const extra = document.getElementById("statusExtra");
-        if (extra) {
-            extra.textContent = `Items: ${cached.entries ? cached.entries.length : 0}  |  Total: ${cached.totalDisplay}  |  Cached (0 ms)`;
-        }
-        return;
-    }
-
     const backend = getBackend();
     if (!backend) return;
 
+    const myToken = ++diskScanToken;
+    document.getElementById("diskPathInput").value = rawPath;
+    currentScanTarget = rawPath;
+
+    const btnScan = document.getElementById("btnScanDisk");
+    const btnCancel = document.getElementById("btnCancelScan");
+
     setStatus(true, `Scanning directory: ${rawPath}...`);
-    document.getElementById("btnScanDisk").disabled = true;
+    if (btnScan) btnScan.disabled = true;
+    if (btnCancel) btnCancel.style.display = "inline-flex";
 
     try {
-        const result = await backend.ScanDisk(rawPath);
-        currentDiskData = result;
+        const result = (forceRefresh && backend.RescanDisk)
+            ? await backend.RescanDisk(rawPath)
+            : await backend.ScanDisk(rawPath);
 
-        // Save in navigation cache
-        diskScanCache.set(key, result);
-        if (result.currentPath) {
-            diskScanCache.set(normalizePath(result.currentPath), result);
+        // Drop stale responses superseded by a newer scan or drill-down click.
+        if (myToken !== diskScanToken) {
+            return;
         }
 
-        updateBreadcrumbs(result.currentPath);
+        if (result.cancelled) {
+            setStatus(false, "Scan cancelled.");
+            return;
+        }
+
+        if (result.error) {
+            setStatus(false, `Scan error: ${result.error}`);
+            return;
+        }
+
+        currentDiskData = result;
+        updateBreadcrumbs(result.currentPath || rawPath);
         document.getElementById("btnUp").disabled = !result.parentPath;
 
         filterDiskTable();
         renderDiskExtras(result);
-        const durationText = result.scanDurationDisplay || "00:00";
-        setStatus(false, `Scan complete! Total: ${result.totalDisplay} across ${result.entries ? result.entries.length : 0} items | Time: ${durationText}`);
+
+        const itemCount = result.entries ? result.entries.length : 0;
+        const skippedText = result.skippedDirs > 0 ? ` | ${result.skippedDirs} protected skipped` : "";
         const extra = document.getElementById("statusExtra");
-        if (extra) {
-            extra.textContent = `Items: ${result.entries ? result.entries.length : 0}  |  Total: ${result.totalDisplay}  |  Time: ${durationText}`;
+
+        if (result.fromTree) {
+            setStatus(false, `Loaded from tree (0 ms) | Total: ${result.totalDisplay} across ${itemCount} items${skippedText}`);
+            if (extra) {
+                extra.textContent = `Items: ${itemCount}  |  Total: ${result.totalDisplay}  |  Cached (0 ms)`;
+            }
+        } else {
+            const durationText = result.scanDurationDisplay || "00:00";
+            setStatus(false, `Scan complete! Total: ${result.totalDisplay} across ${itemCount} items | Time: ${durationText}${skippedText}`);
+            if (extra) {
+                extra.textContent = `Items: ${itemCount}  |  Total: ${result.totalDisplay}  |  Time: ${durationText}`;
+            }
         }
     } catch (e) {
-        setStatus(false, `Scan error: ${e}`);
+        if (myToken === diskScanToken) {
+            setStatus(false, `Scan error: ${e}`);
+        }
     } finally {
-        document.getElementById("btnScanDisk").disabled = false;
+        if (myToken === diskScanToken) {
+            if (btnScan) btnScan.disabled = false;
+            if (btnCancel) btnCancel.style.display = "none";
+        }
     }
 }
 
@@ -453,12 +481,12 @@ function escapeHtml(str) {
 }
 
 /* -------------------------------------------------------------------------
-   Category Breakdown Bar & Top 20 Files
+   Category Breakdown Bar & Top 100 Files
    ------------------------------------------------------------------------- */
 function renderDiskExtras(data) {
     if (!data) return;
     renderCategoryBreakdown(data.categories);
-    renderTopFilesButton(data.topFiles, data.currentPath);
+    renderTopFilesButton(data);
 }
 
 function renderCategoryBreakdown(categories) {
@@ -500,18 +528,23 @@ function renderCategoryBreakdown(categories) {
     legend.innerHTML = legendHtml;
 }
 
-function renderTopFilesButton(topFiles, currentPath) {
+function renderTopFilesButton(data) {
     const btn = document.getElementById("btnTopFiles");
     if (!btn) return;
-    if (topFiles && topFiles.length > 0) {
+    const hasEntries = data && data.entries && data.entries.length > 0;
+    const hasTopFiles = data && data.topFiles && data.topFiles.length > 0;
+    if (hasTopFiles) {
         btn.style.display = "inline-flex";
-        btn.innerHTML = `⚡ Top ${topFiles.length} Largest Files`;
+        btn.innerHTML = `⚡ Top ${data.topFiles.length} Largest Files`;
+    } else if (hasEntries) {
+        btn.style.display = "inline-flex";
+        btn.innerHTML = `⚡ Top 100 Largest Files`;
     } else {
         btn.style.display = "none";
     }
 }
 
-function toggleTopFilesModal(show) {
+async function toggleTopFilesModal(show) {
     const modal = document.getElementById("topFilesModal");
     if (!modal) return;
 
@@ -519,12 +552,36 @@ function toggleTopFilesModal(show) {
         show = modal.style.display === "none";
     }
 
-    if (show) {
-        modal.style.display = "flex";
-        renderTopFilesTable();
-    } else {
+    if (!show) {
         modal.style.display = "none";
+        return;
     }
+
+    modal.style.display = "flex";
+
+    if (currentDiskData && !currentDiskData.topFilesCached) {
+        const backend = getBackend();
+        if (backend && backend.GetSubtreeTopFiles) {
+            const tbody = document.getElementById("topFilesBody");
+            const sub = document.getElementById("topFilesSub");
+            if (sub) sub.textContent = `Finding largest files in ${currentDiskData.currentPath || ""}...`;
+            if (tbody) tbody.innerHTML = `<tr><td colspan="5" class="empty-state">Finding Top 100 largest files...</td></tr>`;
+
+            const targetPath = currentDiskData.currentPath;
+            try {
+                const topFiles = await backend.GetSubtreeTopFiles(targetPath);
+                if (currentDiskData && currentDiskData.currentPath === targetPath) {
+                    currentDiskData.topFiles = topFiles || [];
+                    currentDiskData.topFilesCached = true;
+                    renderTopFilesButton(currentDiskData);
+                }
+            } catch (e) {
+                console.error("Error computing subtree top files:", e);
+            }
+        }
+    }
+
+    renderTopFilesTable();
 }
 
 function getFileIcon(ext) {
@@ -554,23 +611,26 @@ function renderTopFilesTable() {
     }
 
     tbody.innerHTML = topFiles.map((f, idx) => {
-        const safePath = f.path.replace(/\\/g, "\\\\");
+        const escapedPath = escapeHtml(f.path);
         const rankClass = idx === 0 ? "rank-1" : (idx === 1 ? "rank-2" : (idx === 2 ? "rank-3" : ""));
         const icon = getFileIcon(f.extension);
-        const dirName = f.path.substring(0, f.path.lastIndexOf("\\")) || f.path;
+        const lastSep = Math.max(f.path.lastIndexOf("\\"), f.path.lastIndexOf("/"));
+        const dirName = lastSep > 0 ? f.path.substring(0, lastSep) : f.path;
 
         return `
-            <tr>
+            <tr data-path="${escapedPath}" ondblclick="openExplorer(this.dataset.path)">
                 <td style="text-align: center;"><span class="rank-badge ${rankClass}">${idx + 1}</span></td>
                 <td>
                     <span style="margin-right: 6px;">${icon}</span>
                     <strong style="color: #f8fafc;">${escapeHtml(f.name)}</strong>
                 </td>
                 <td><span class="size-val" style="color: #38bdf8;">${f.sizeDisplay}</span></td>
-                <td><span class="file-loc" title="${escapeHtml(f.path)}">${escapeHtml(dirName)}</span></td>
                 <td>
-                    <button class="btn-icon" title="Reveal in File Explorer" onclick="revealInExplorer('${safePath}')">📁 Reveal</button>
-                    <button class="btn-icon" title="Launch File" onclick="openFile('${safePath}')">▶ Run</button>
+                    <span class="file-loc" data-path="${escapedPath}" title="Reveal in File Explorer: ${escapedPath}" onclick="openExplorer(this.dataset.path)">${escapeHtml(dirName)}</span>
+                </td>
+                <td>
+                    <button class="btn-icon" data-path="${escapedPath}" title="Reveal in File Explorer" onclick="openExplorer(this.dataset.path)">📂 Reveal</button>
+                    <button class="btn-icon" data-path="${escapedPath}" title="Launch File" onclick="openFile(this.dataset.path)">▶ Run</button>
                 </td>
             </tr>
         `;

@@ -300,6 +300,17 @@ html, body {
     background: #475569;
 }
 
+.btn-danger {
+    background: #7f1d1d;
+    color: #fecaca;
+    border-color: #991b1b;
+}
+
+.btn-danger:hover:not(:disabled) {
+    background: #991b1b;
+    color: #ffffff;
+}
+
 .btn-export {
     background: #1e1b4b;
     color: #c084fc;
@@ -727,14 +738,14 @@ html, body {
     box-shadow: 0 0 10px rgba(37, 99, 235, 0.4);
 }
 
-.toolbar-center {
+.toolbar-left {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
 }
 
 /* -------------------------------------------------------------------------
-   Top 20 Largest Files Modal / Drawer
+   Top 100 Largest Files Modal / Drawer
    ------------------------------------------------------------------------- */
 .modal-backdrop {
     position: fixed;
@@ -818,9 +829,10 @@ html, body {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
+    min-width: 26px;
     height: 24px;
-    border-radius: 50%;
+    padding: 0 5px;
+    border-radius: 999px;
     font-size: 11px;
     font-weight: 700;
     background: #1e293b;
@@ -844,12 +856,20 @@ html, body {
 }
 
 .file-loc {
-    color: #64748b;
+    display: block;
+    color: #94a3b8;
     font-size: 11px;
     max-width: 380px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    cursor: pointer;
+    transition: color 0.15s ease;
+}
+
+.file-loc:hover {
+    color: var(--accent-sky);
+    text-decoration: underline;
 }
 
 @keyframes fadeIn {

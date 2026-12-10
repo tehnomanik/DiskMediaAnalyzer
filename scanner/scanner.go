@@ -1,13 +1,19 @@
 package scanner
 
 import (
-	"os"
+	"context"
+	"fmt"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
+// DirEntryCallback is invoked for each entry returned by readDirUnsorted.
+type DirEntryCallback func(name string, size int64, isDir bool, skip bool)
+
+// DiskEntry represents an immediate folder or file row in the Disk Space Analyzer.
 type DiskEntry struct {
 	Name      string
 	Path      string
@@ -16,6 +22,7 @@ type DiskEntry struct {
 	FileCount int
 }
 
+// TopFile represents one of the largest files found during a scan.
 type TopFile struct {
 	Name      string `json:"name"`
 	Path      string `json:"path"`
@@ -23,197 +30,247 @@ type TopFile struct {
 	Extension string `json:"extension"`
 }
 
+// ScanOutput holds the root-level summary produced by ScanImmediateChildren.
 type ScanOutput struct {
 	Entries       []DiskEntry
 	TopFiles      []TopFile
 	CategoryBytes map[string]int64
+	SkippedDirs   int64
 }
 
-// GetCategory classifies a file extension into broad media/data categories
-func GetCategory(ext string) string {
-	ext = strings.ToLower(ext)
-	switch ext {
-	case ".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v", ".webm", ".flv", ".vob", ".ts", ".mts", ".m2ts":
-		return "Video"
-	case ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso", ".img", ".vmdk", ".vdi", ".vhdx", ".cab", ".dmg":
-		return "Archive / Disk"
-	case ".mp3", ".flac", ".wav", ".aac", ".m4a", ".ogg", ".wma", ".opus", ".alac", ".aiff":
-		return "Audio"
-	case ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv", ".json", ".xml", ".html", ".css", ".js", ".go", ".rs", ".py", ".c", ".cpp", ".h", ".cs", ".md", ".sql", ".log":
-		return "Document / Code"
-	case ".exe", ".dll", ".sys", ".msi", ".bin", ".app", ".so", ".dylib", ".dat":
-		return "System / App"
-	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".raw", ".tiff", ".ico", ".psd":
-		return "Image"
-	default:
-		return "Other"
+// Progress reports live scan counters to the caller.
+type Progress struct {
+	FilesScanned int64 `json:"filesScanned"`
+	BytesScanned int64 `json:"bytesScanned"`
+	SkippedDirs  int64 `json:"skippedDirs"`
+}
+
+// ProgressFunc receives throttled live progress updates during a scan.
+type ProgressFunc func(Progress)
+
+type scanState struct {
+	filesScanned atomic.Int64
+	bytesScanned atomic.Int64
+	skippedDirs  atomic.Int64
+	lastEmitNano atomic.Int64
+	onProgress   ProgressFunc
+}
+
+func (s *scanState) maybeEmit() {
+	if s.onProgress == nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	prev := s.lastEmitNano.Load()
+	if now-prev < int64(150*time.Millisecond) {
+		return
+	}
+	if s.lastEmitNano.CompareAndSwap(prev, now) {
+		s.onProgress(Progress{
+			FilesScanned: s.filesScanned.Load(),
+			BytesScanned: s.bytesScanned.Load(),
+			SkippedDirs:  s.skippedDirs.Load(),
+		})
 	}
 }
 
-func insertTopFile(list *[]TopFile, item TopFile, limit int) {
-	if len(*list) < limit {
-		*list = append(*list, item)
-		if len(*list) == limit {
-			sort.Slice(*list, func(i, j int) bool {
-				return (*list)[i].Size > (*list)[j].Size
-			})
+// ScanTreeParallel traverses rootPath using a deadlock-free recursive worker pool
+// and returns an in-memory ScanTree for ~0 ms subfolder drill-down.
+func ScanTreeParallel(ctx context.Context, rootPath string, onProgress ProgressFunc) (*ScanTree, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	canonRoot := NormalizePath(rootPath)
+	if canonRoot == "" {
+		return &ScanTree{
+			Index:       make(map[string]*DirNode),
+			subtreeTops: make(map[*DirNode][]TopFile),
+		}, nil
+	}
+
+	root := &DirNode{Name: canonRoot}
+	workers := RecommendedWorkers(canonRoot)
+	sem := make(chan struct{}, workers)
+
+	var rootTop TopFilesTracker
+	rootTop.Init(TopFilesLimit)
+
+	state := &scanState{onProgress: onProgress}
+	state.lastEmitNano.Store(time.Now().UnixNano())
+
+	rootErr := walkDirParallel(ctx, canonRoot, root, sem, &rootTop, state)
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if rootErr != nil {
+		return nil, fmt.Errorf("cannot read %s: %w", canonRoot, rootErr)
+	}
+
+	tree := &ScanTree{
+		Root:        root,
+		RootPath:    canonRoot,
+		Index:       buildIndex(root),
+		SkippedDirs: state.skippedDirs.Load(),
+		subtreeTops: map[*DirNode][]TopFile{
+			root: rootTop.Items(),
+		},
+	}
+	return tree, nil
+}
+
+func walkDirParallel(
+	ctx context.Context,
+	dir string,
+	node *DirNode,
+	sem chan struct{},
+	localTop *TopFilesTracker,
+	state *scanState,
+) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	type subDirEntry struct {
+		path string
+		node *DirNode
+	}
+
+	var (
+		ownSize  int64
+		ownCount int
+		ownCats  CategoryStats
+		subDirs  []subDirEntry
+	)
+
+	readErr := readDirUnsorted(dir, func(name string, size int64, isDir bool, skip bool) {
+		if skip {
+			return
 		}
-		return
+		if isDir {
+			subDirs = append(subDirs, subDirEntry{
+				path: joinPath(dir, name),
+				node: &DirNode{
+					Parent: node,
+					Name:   name,
+				},
+			})
+			return
+		}
+
+		ownSize += size
+		ownCount++
+		ownCats[ClassifyFileName(name)] += size
+
+		if localTop.MayQualify(size) {
+			fullPath := joinPath(dir, name)
+			localTop.TryInsert(name, fullPath, filepath.Ext(name), size)
+		}
+	})
+
+	if readErr != nil {
+		state.skippedDirs.Add(1)
+	}
+	if ownCount > 0 {
+		state.filesScanned.Add(int64(ownCount))
+		state.bytesScanned.Add(ownSize)
+		state.maybeEmit()
 	}
 
-	if item.Size <= (*list)[limit-1].Size {
-		return
-	}
+	var (
+		wg         sync.WaitGroup
+		childTopMu sync.Mutex
+		childTops  []TopFilesTracker
+	)
 
-	// Replace the smallest element
-	(*list)[limit-1] = item
-	// Bubble up to its sorted position
-	for i := limit - 1; i > 0; i-- {
-		if (*list)[i].Size > (*list)[i-1].Size {
-			(*list)[i], (*list)[i-1] = (*list)[i-1], (*list)[i]
-		} else {
+	for i := range subDirs {
+		if ctx.Err() != nil {
 			break
 		}
+		sub := subDirs[i]
+		// Deadlock-free try-acquire: never block a worker on sem <-.
+		// Invariants: wg.Add(1) strictly before go; wg.Wait() only after the loop;
+		// each spawned goroutine owns its own TopFilesTracker.
+		select {
+		case sem <- struct{}{}:
+			wg.Add(1)
+			go func(subPath string, subNode *DirNode) {
+				defer func() {
+					<-sem
+					wg.Done()
+				}()
+				var goroutineTop TopFilesTracker
+				goroutineTop.Init(TopFilesLimit)
+				walkDirParallel(ctx, subPath, subNode, sem, &goroutineTop, state)
+				childTopMu.Lock()
+				childTops = append(childTops, goroutineTop)
+				childTopMu.Unlock()
+			}(sub.path, sub.node)
+		default:
+			walkDirParallel(ctx, sub.path, sub.node, sem, localTop, state)
+		}
 	}
-}
-
-// ScanImmediateChildren traverses immediate children and aggregates directory stats, top 20 files, and category distributions
-func ScanImmediateChildren(rootPath string) ScanOutput {
-	files, err := os.ReadDir(rootPath)
-	if err != nil {
-		return ScanOutput{}
-	}
-
-	entries := make([]DiskEntry, len(files))
-	numWorkers := 8
-	if len(files) < numWorkers {
-		numWorkers = len(files)
-	}
-
-	type childTask struct {
-		index int
-		entry os.DirEntry
-	}
-
-	tasks := make(chan childTask, len(files))
-	var wg sync.WaitGroup
-
-	workerTopFiles := make([][]TopFile, numWorkers)
-	workerCats := make([]map[string]int64, numWorkers)
-	for i := 0; i < numWorkers; i++ {
-		workerCats[i] = make(map[string]int64)
-	}
-
-	for w := 0; w < numWorkers; w++ {
-		wg.Add(1)
-		workerIdx := w
-		go func() {
-			defer wg.Done()
-			for t := range tasks {
-				fullPath := filepath.Join(rootPath, t.entry.Name())
-				isDir := t.entry.IsDir()
-
-				var size int64
-				var count int
-
-				if isDir {
-					size, count = calcDirStats(fullPath, &workerTopFiles[workerIdx], workerCats[workerIdx])
-				} else {
-					if info, err := t.entry.Info(); err == nil {
-						size = info.Size()
-						count = 1
-						ext := filepath.Ext(t.entry.Name())
-						workerCats[workerIdx][GetCategory(ext)] += size
-						insertTopFile(&workerTopFiles[workerIdx], TopFile{
-							Name:      t.entry.Name(),
-							Path:      fullPath,
-							Size:      size,
-							Extension: ext,
-						}, 20)
-					}
-				}
-
-				entries[t.index] = DiskEntry{
-					Name:      t.entry.Name(),
-					Path:      fullPath,
-					IsDir:     isDir,
-					Size:      size,
-					FileCount: count,
-				}
-			}
-		}()
-	}
-
-	for i, f := range files {
-		tasks <- childTask{index: i, entry: f}
-	}
-	close(tasks)
 
 	wg.Wait()
 
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Size > entries[j].Size
-	})
+	for i := range childTops {
+		localTop.Merge(&childTops[i])
+	}
 
-	// Merge categories across all workers
-	globalCats := make(map[string]int64)
-	for _, m := range workerCats {
-		for k, v := range m {
-			globalCats[k] += v
+	totalSize := ownSize
+	totalCount := ownCount
+	totalCats := ownCats
+
+	if len(subDirs) > 0 {
+		children := make([]*DirNode, len(subDirs))
+		for i, sub := range subDirs {
+			children[i] = sub.node
+			totalSize += sub.node.Size
+			totalCount += sub.node.FileCount
+			totalCats.Add(sub.node.Categories)
 		}
+		// Pre-sort SubDirs by Size DESC so QueryNode and branch-and-bound TopFiles
+		// pruning benefit immediately with zero extra sorting.
+		sort.Slice(children, func(i, j int) bool {
+			if children[i].Size != children[j].Size {
+				return children[i].Size > children[j].Size
+			}
+			return children[i].Name < children[j].Name
+		})
+		node.SubDirs = children
 	}
 
-	// Merge top files across all workers
-	var mergedTop []TopFile
-	for _, tfList := range workerTopFiles {
-		mergedTop = append(mergedTop, tfList...)
+	node.OwnSize = ownSize
+	node.Size = totalSize
+	node.FileCount = totalCount
+	node.Categories = totalCats
+	return readErr
+}
+
+// ScanImmediateChildren performs a full parallel scan of rootPath and returns its
+// root-level ScanOutput (kept for backwards compatibility with existing callers/tests).
+func ScanImmediateChildren(rootPath string) ScanOutput {
+	tree, err := ScanTreeParallel(context.Background(), rootPath, nil)
+	if err != nil || tree == nil {
+		return ScanOutput{}
 	}
-	sort.Slice(mergedTop, func(i, j int) bool {
-		return mergedTop[i].Size > mergedTop[j].Size
-	})
-	if len(mergedTop) > 20 {
-		mergedTop = mergedTop[:20]
+	res, ok := tree.QueryNode(tree.RootPath)
+	if !ok {
+		return ScanOutput{}
+	}
+
+	catMap := make(map[string]int64, CategoryCount)
+	for id := CategoryID(0); id < CategoryCount; id++ {
+		if res.Categories[id] > 0 {
+			catMap[CategoryName(id)] = res.Categories[id]
+		}
 	}
 
 	return ScanOutput{
-		Entries:       entries,
-		TopFiles:      mergedTop,
-		CategoryBytes: globalCats,
+		Entries:       res.Entries,
+		TopFiles:      res.TopFiles,
+		CategoryBytes: catMap,
+		SkippedDirs:   res.SkippedDirs,
 	}
-}
-
-func calcDirStats(dir string, topFiles *[]TopFile, cats map[string]int64) (int64, int) {
-	var totalSize int64
-	var count int
-
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		// Skip traversing into symlinks / junctions to prevent infinite loops and stalls
-		if d.Type()&os.ModeSymlink != 0 {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !d.IsDir() {
-			if info, err := d.Info(); err == nil {
-				sz := info.Size()
-				totalSize += sz
-				count++
-				ext := filepath.Ext(d.Name())
-				cats[GetCategory(ext)] += sz
-				insertTopFile(topFiles, TopFile{
-					Name:      d.Name(),
-					Path:      path,
-					Size:      sz,
-					Extension: ext,
-				}, 20)
-			}
-		}
-		return nil
-	})
-
-	return totalSize, count
 }

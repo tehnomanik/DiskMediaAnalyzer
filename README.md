@@ -17,7 +17,7 @@
 ### Disk Space Analyzer
 - Recursive directory traversal with permission-error resilience and symlink/junction loop avoidance.
 - **Storage Breakdown by Category**: Color-coded segmented bar and legend across Videos, Archives/Disk Images, Audio, Documents/Code, System/Apps, Images, and Other.
-- **Top 20 Largest Files Drawer**: Interactive modal showcasing the 20 largest files across the scanned tree with one-click Reveal and Open actions.
+- **Top 100 Largest Files Drawer**: Interactive modal showcasing the 100 largest files across the scanned tree with one-click Reveal and Open actions.
 - **In-Memory Navigation Cache**: Instant breadcrumb, drill-down, and parent navigation without redundant rescans.
 - Sortable table with live search filtering and human-readable sizes.
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,7 +58,7 @@ type CategoryItemDto struct {
 	Color        string  `json:"color"`
 }
 
-// DiskScanResult represents the result of scanning a folder
+// DiskScanResult represents the result of scanning or querying a folder
 type DiskScanResult struct {
 	CurrentPath         string            `json:"currentPath"`
 	ParentPath          string            `json:"parentPath"`
@@ -65,6 +66,11 @@ type DiskScanResult struct {
 	TotalDisplay        string            `json:"totalDisplay"`
 	ScanDurationMs      int64             `json:"scanDurationMs"`
 	ScanDurationDisplay string            `json:"scanDurationDisplay"`
+	FromTree            bool              `json:"fromTree"`
+	TopFilesCached      bool              `json:"topFilesCached"`
+	SkippedDirs         int64             `json:"skippedDirs"`
+	Cancelled           bool              `json:"cancelled"`
+	Error               string            `json:"error,omitempty"`
 	Entries             []DiskEntryDto    `json:"entries"`
 	TopFiles            []TopFileDto      `json:"topFiles"`
 	Categories          []CategoryItemDto `json:"categories"`
@@ -105,10 +111,13 @@ type MediaScanResult struct {
 
 // App struct
 type App struct {
-	ctx           context.Context
-	mu            sync.Mutex
-	cachedMedia   []media.MediaFileInfo
-	isScanning    bool
+	ctx            context.Context
+	mu             sync.Mutex
+	cachedMedia    []media.MediaFileInfo
+	tree           *scanner.ScanTree
+	scanCancel     context.CancelFunc
+	scanGen        uint64
+	onScanProgress scanner.ProgressFunc // optional test hook
 }
 
 // NewApp creates a new App application struct
@@ -140,32 +149,149 @@ func (a *App) BrowseFolder(title string) string {
 	return dir
 }
 
-// ScanDisk scans the immediate children of the given path
+// ScanDisk returns the folder view from the in-memory ScanTree if available (~0 ms),
+// or performs a fresh parallel disk scan if path is outside the cached tree.
 func (a *App) ScanDisk(path string) DiskScanResult {
-	start := time.Now()
+	cleaned := normalizeInputPath(path)
+
+	a.mu.Lock()
+	tree := a.tree
+	a.mu.Unlock()
+
+	if tree != nil {
+		if res, ok := tree.QueryNode(cleaned); ok {
+			return buildDiskScanResult(res, 0, true)
+		}
+	}
+
+	return a.runFullScan(cleaned)
+}
+
+// RescanDisk always performs a fresh parallel disk scan of path and replaces the cached tree.
+func (a *App) RescanDisk(path string) DiskScanResult {
+	cleaned := normalizeInputPath(path)
+	return a.runFullScan(cleaned)
+}
+
+// CancelDiskScan cancels any in-flight disk scan, preserving the previously cached tree.
+func (a *App) CancelDiskScan() {
+	a.mu.Lock()
+	cancel := a.scanCancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// GetSubtreeTopFiles returns the exact Top 100 largest files for a subfolder in the cached tree.
+func (a *App) GetSubtreeTopFiles(path string) []TopFileDto {
+	a.mu.Lock()
+	tree := a.tree
+	a.mu.Unlock()
+
+	if tree == nil {
+		return nil
+	}
+
+	topFiles, ok := tree.GetSubtreeTopFiles(context.Background(), path)
+	if !ok {
+		return nil
+	}
+
+	return toTopFileDtos(topFiles)
+}
+
+func normalizeInputPath(path string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		path = "C:\\"
 	}
+	return scanner.NormalizePath(path)
+}
 
-	cleaned := filepath.Clean(path)
-	if !strings.HasSuffix(cleaned, "\\") && filepath.VolumeName(cleaned) == cleaned {
-		cleaned += "\\"
+func (a *App) runFullScan(cleaned string) DiskScanResult {
+	start := time.Now()
+
+	a.mu.Lock()
+	if a.scanCancel != nil {
+		a.scanCancel()
+	}
+	a.scanGen++
+	gen := a.scanGen
+	ctx, cancel := context.WithCancel(context.Background())
+	a.scanCancel = cancel
+	a.mu.Unlock()
+
+	defer func() {
+		cancel()
+		a.mu.Lock()
+		if a.scanGen == gen {
+			a.scanCancel = nil
+		}
+		a.mu.Unlock()
+	}()
+
+	var onProgress scanner.ProgressFunc
+	if a.ctx != nil || a.onScanProgress != nil {
+		hook := a.onScanProgress
+		onProgress = func(p scanner.Progress) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "disk:progress", p)
+			}
+			if hook != nil {
+				hook(p)
+			}
+		}
 	}
 
+	tree, err := scanner.ScanTreeParallel(ctx, cleaned, onProgress)
+	if err != nil {
+		// On cancellation or root read error, keep previous a.tree intact.
+		if errors.Is(err, context.Canceled) {
+			return DiskScanResult{
+				CurrentPath: cleaned,
+				Cancelled:   true,
+			}
+		}
+		return DiskScanResult{
+			CurrentPath: cleaned,
+			Error:       err.Error(),
+		}
+	}
+
+	a.mu.Lock()
+	if a.scanGen == gen {
+		a.tree = tree
+	}
+	a.mu.Unlock()
+
+	res, ok := tree.QueryNode(cleaned)
+	if !ok {
+		return DiskScanResult{
+			CurrentPath:         cleaned,
+			ScanDurationMs:      time.Since(start).Milliseconds(),
+			ScanDurationDisplay: formatDuration(time.Since(start)),
+			SkippedDirs:         tree.SkippedDirs,
+		}
+	}
+
+	return buildDiskScanResult(res, time.Since(start), false)
+}
+
+func buildDiskScanResult(res scanner.QueryResult, elapsed time.Duration, fromTree bool) DiskScanResult {
+	cleaned := res.Path
 	parent := filepath.Dir(cleaned)
 	if parent == cleaned {
 		parent = ""
 	}
 
-	scanRes := scanner.ScanImmediateChildren(cleaned)
 	var totalSize int64
-	for _, e := range scanRes.Entries {
+	for _, e := range res.Entries {
 		totalSize += e.Size
 	}
 
-	var dtos []DiskEntryDto
-	for _, e := range scanRes.Entries {
+	dtos := make([]DiskEntryDto, 0, len(res.Entries))
+	for _, e := range res.Entries {
 		var pct float64
 		if totalSize > 0 {
 			pct = float64(e.Size) / float64(totalSize) * 100.0
@@ -190,56 +316,28 @@ func (a *App) ScanDisk(path string) DiskScanResult {
 		})
 	}
 
-	// Prepare Top Files DTOs
-	var topDtos []TopFileDto
-	for _, tf := range scanRes.TopFiles {
-		topDtos = append(topDtos, TopFileDto{
-			Name:        tf.Name,
-			Path:        tf.Path,
-			Size:        tf.Size,
-			SizeDisplay: media.FormatBytes(tf.Size),
-			Extension:   tf.Extension,
-		})
-	}
-
-	// Prepare Category DTOs
-	categoryOrder := []struct {
-		name  string
-		color string
-	}{
-		{"Video", "#8b5cf6"},
-		{"Archive / Disk", "#f59e0b"},
-		{"Audio", "#06b6d4"},
-		{"Document / Code", "#3b82f6"},
-		{"System / App", "#ef4444"},
-		{"Image", "#10b981"},
-		{"Other", "#64748b"},
-	}
-
-	var categoryDtos []CategoryItemDto
 	var catTotalBytes int64
-	for _, b := range scanRes.CategoryBytes {
-		catTotalBytes += b
+	for id := scanner.CategoryID(0); id < scanner.CategoryCount; id++ {
+		catTotalBytes += res.Categories[id]
 	}
 
-	for _, co := range categoryOrder {
-		b := scanRes.CategoryBytes[co.name]
+	categoryDtos := make([]CategoryItemDto, 0, scanner.CategoryCount)
+	for id := scanner.CategoryID(0); id < scanner.CategoryCount; id++ {
+		b := res.Categories[id]
 		if b > 0 {
 			pct := 0.0
 			if catTotalBytes > 0 {
 				pct = float64(b) / float64(catTotalBytes) * 100.0
 			}
 			categoryDtos = append(categoryDtos, CategoryItemDto{
-				Name:         co.name,
+				Name:         scanner.CategoryName(id),
 				Bytes:        b,
 				BytesDisplay: media.FormatBytes(b),
 				Percent:      pct,
-				Color:        co.color,
+				Color:        scanner.CategoryColor(id),
 			})
 		}
 	}
-
-	elapsed := time.Since(start)
 
 	return DiskScanResult{
 		CurrentPath:         cleaned,
@@ -248,10 +346,30 @@ func (a *App) ScanDisk(path string) DiskScanResult {
 		TotalDisplay:        media.FormatBytes(totalSize),
 		ScanDurationMs:      elapsed.Milliseconds(),
 		ScanDurationDisplay: formatDuration(elapsed),
+		FromTree:            fromTree,
+		TopFilesCached:      res.TopFilesCached,
+		SkippedDirs:         res.SkippedDirs,
 		Entries:             dtos,
-		TopFiles:            topDtos,
+		TopFiles:            toTopFileDtos(res.TopFiles),
 		Categories:          categoryDtos,
 	}
+}
+
+func toTopFileDtos(topFiles []scanner.TopFile) []TopFileDto {
+	if len(topFiles) == 0 {
+		return nil
+	}
+	out := make([]TopFileDto, 0, len(topFiles))
+	for _, tf := range topFiles {
+		out = append(out, TopFileDto{
+			Name:        tf.Name,
+			Path:        tf.Path,
+			Size:        tf.Size,
+			SizeDisplay: media.FormatBytes(tf.Size),
+			Extension:   tf.Extension,
+		})
+	}
+	return out
 }
 
 // ScanMedia scans a directory recursively for video files and analyzes x264 vs x265
